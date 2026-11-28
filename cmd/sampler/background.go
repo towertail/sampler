@@ -293,19 +293,24 @@ func runForeground(ctx context.Context, c *cli.Command, h daemon.Home, b bootMan
 		Recorder:      state,
 		UserAgent:     userAgent(),
 	}
-	opts := options{
-		topN:          20,
-		procScanMax:   collect.DefaultProcScanMax,
-		portsInterval: collect.DefaultPortsInterval,
-		portsMax:      collect.DefaultPortsMaxConn,
-		noProcCwd:     cfg.NoProcCwd,
-	}
+	opts := backgroundOptions(cfg)
 	pc := &portCache{}
 	sw := newProcCwdSwitch(opts.noProcCwd, h.SetNoProcCwd, log)
 	pcfg.OnProcCwd = sw.Apply
 	err = runPush(ctx, pcfg, sw.sampleFn(opts, pc), h, b, log)
 	fmt.Fprintln(log, "stop")
 	return err
+}
+
+// backgroundOptions are the collector options of `start --foreground`.
+func backgroundOptions(cfg daemon.StartConfig) options {
+	return options{
+		topN:          collect.DefaultProcTopN,
+		procScanMax:   collect.DefaultProcScanMax,
+		portsInterval: collect.DefaultPortsInterval,
+		portsMax:      collect.DefaultPortsMaxConn,
+		noProcCwd:     cfg.NoProcCwd,
+	}
 }
 
 func userAgent() string { return "towertail-sampler/" + version.Version }

@@ -250,6 +250,67 @@ func TestProcScanDetailOnlyForKeptRows(t *testing.T) {
 	}
 }
 
+func TestProcScanDefaultTopNBound(t *testing.T) {
+	build := func(shape func(i int32, p *fakeProc)) []*fakeProc {
+		var procs []*fakeProc
+		for i := int32(1); i <= 200; i++ {
+			p := newFakeProc(i, "p")
+			p.reads = []uint64{0, 0}
+			shape(i, p)
+			procs = append(procs, p)
+		}
+		return procs
+	}
+	tests := []struct {
+		name  string
+		want  int
+		shape func(i int32, p *fakeProc)
+	}{
+		{"max", 2*DefaultProcTopN + DefaultProcTopIO, func(i int32, p *fakeProc) {
+			switch {
+			case i <= 40:
+				p.cpu = []float64{0, 1}
+			case i >= 161:
+				p.rss = 1000
+			case i <= 60:
+				p.reads = []uint64{0, uint64(i) * 1000}
+			}
+		}},
+		{"overlap", DefaultProcTopN, func(i int32, p *fakeProc) {
+			if i <= 40 {
+				p.cpu = []float64{0, 1}
+				p.rss = 1000
+				p.reads = []uint64{0, uint64(i) * 1000}
+			}
+		}},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			procs := build(tt.shape)
+			opts := ProcOptions{Window: 200 * time.Millisecond, TopN: DefaultProcTopN}
+			list, _ := fakeScan(opts, procs...).run()
+			if len(list.Items) != tt.want {
+				t.Fatalf("items = %d, want %d", len(list.Items), tt.want)
+			}
+			kept := map[int32]bool{}
+			for _, it := range list.Items {
+				kept[it.PID] = true
+			}
+			for _, p := range procs {
+				detail := p.calls["Ppid"] + p.calls["Username"] + p.calls["Cmdline"] +
+					p.calls["NumThreads"] + p.calls["CreateTime"] + p.calls["Cwd"]
+				want := 0
+				if kept[p.pid] {
+					want = 6
+				}
+				if detail != want {
+					t.Errorf("pid %d: detail calls = %d, want %d", p.pid, detail, want)
+				}
+			}
+		})
+	}
+}
+
 func TestProcScanReadBpsFromTwoSnapshots(t *testing.T) {
 	p := newFakeProc(1, "a")
 	p.reads = []uint64{1000, 3000}

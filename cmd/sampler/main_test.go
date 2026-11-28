@@ -2,8 +2,10 @@ package main
 
 import (
 	"bytes"
+	"compress/gzip"
 	"context"
 	"encoding/json"
+	"fmt"
 	"os"
 	"strings"
 	"testing"
@@ -11,6 +13,8 @@ import (
 
 	"github.com/urfave/cli/v3"
 
+	"github.com/towertail/sampler/internal/collect"
+	"github.com/towertail/sampler/internal/daemon"
 	"github.com/towertail/sampler/internal/version"
 	"github.com/towertail/sampler/pkg/schema"
 )
@@ -88,6 +92,19 @@ func TestRunOnce(t *testing.T) {
 			// Top 5 by CPU, top 5 by RSS and top 10 by I/O.
 			if len(items) == 0 || len(items) > 20 {
 				t.Errorf("want 1 to 20 items, got %d", len(items))
+			}
+		}},
+		{"top-n-default", []string{"--once"}, func(t *testing.T, m map[string]any) {
+			procs, ok := m["procs"].(map[string]any)
+			if !ok {
+				t.Fatalf("expected procs object, got: %v", m["procs"])
+			}
+			if procs["top_n"] != float64(collect.DefaultProcTopN) {
+				t.Errorf("top_n: got %v want %d", procs["top_n"], collect.DefaultProcTopN)
+			}
+			items, _ := procs["items"].([]any)
+			if len(items) == 0 || len(items) > 2*collect.DefaultProcTopN+collect.DefaultProcTopIO {
+				t.Errorf("want 1 to 90 items, got %d", len(items))
 			}
 		}},
 		{"no-proc", []string{"--once", "--no-proc"}, func(t *testing.T, m map[string]any) {
@@ -195,5 +212,52 @@ func TestBuildSampleOverlapsWindows(t *testing.T) {
 	// One after the other, the three waits take 1.8 s or more.
 	if elapsed >= 1200*time.Millisecond {
 		t.Errorf("buildSample took %v, want under 1.2s", elapsed)
+	}
+}
+
+func TestBackgroundOptionsDefaults(t *testing.T) {
+	o := backgroundOptions(daemon.StartConfig{NoProcCwd: true})
+	if o.topN != collect.DefaultProcTopN {
+		t.Errorf("topN = %d, want %d", o.topN, collect.DefaultProcTopN)
+	}
+	if o.procScanMax != collect.DefaultProcScanMax {
+		t.Errorf("procScanMax = %d", o.procScanMax)
+	}
+	if o.portsInterval != collect.DefaultPortsInterval {
+		t.Errorf("portsInterval = %v", o.portsInterval)
+	}
+	if o.portsMax != collect.DefaultPortsMaxConn {
+		t.Errorf("portsMax = %d", o.portsMax)
+	}
+	if !o.noProcCwd {
+		t.Error("noProcCwd = false, want true")
+	}
+}
+
+// BenchmarkSampleBytes reports the size of one sample at two top-N values.
+// It uses live host data and asserts nothing.
+func BenchmarkSampleBytes(b *testing.B) {
+	for _, n := range []int{20, 40} {
+		b.Run(fmt.Sprintf("top-n=%d", n), func(b *testing.B) {
+			var rows, raw, gz int
+			for i := 0; i < b.N; i++ {
+				s := buildSample(&options{topN: n, procScanMax: collect.DefaultProcScanMax}, collect.SampleWindow, nil)
+				var buf bytes.Buffer
+				if err := writeJSON(&buf, s); err != nil {
+					b.Fatal(err)
+				}
+				var zb bytes.Buffer
+				zw := gzip.NewWriter(&zb)
+				_, _ = zw.Write(buf.Bytes())
+				_ = zw.Close()
+				if s.Procs != nil {
+					rows = len(s.Procs.Items)
+				}
+				raw, gz = buf.Len(), zb.Len()
+			}
+			b.ReportMetric(float64(rows), "rows/sample")
+			b.ReportMetric(float64(raw), "bytes/sample")
+			b.ReportMetric(float64(gz), "gzip-bytes/sample")
+		})
 	}
 }

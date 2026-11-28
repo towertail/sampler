@@ -192,7 +192,7 @@ The fixtures `testdata/scan-linux.ndjson`, `testdata/scan-darwin.ndjson` and `te
 | `--no-disk` / `--no-net` / `--no-proc` / `--no-ports` / `--no-health` | off | Escape hatches if a specific collector hangs on a weird host — Mac-side config disables it for that server. |
 | `--no-proc-cwd` | off | Do not send `cwd` and `repo` of the process rows. Valid for the root command, `once`, `stream`, `push` and `start`. |
 | `--proc-scan-max <int>` | 10000 | Skip the per-process scan when the host has more processes than this. `procs` then carries only `total` and `skipped=true`. The scan costs about 0.6 ms per process, so this keeps one sample under the client's 10 s timeout. `0` disables the limit. The `health` counts are always collected. |
-| `--top-n <int>` | 20 | Cap on the process list. Returns the union of top-N by CPU%, top-N by RSS and the top 10 by I/O rate, deduped (so you get between N and 2N+10 rows). `0` disables the cap. |
+| `--top-n <int>` | 40 | Cap on the process list. Returns the union of top-N by CPU%, top-N by RSS and the top 10 by I/O rate, deduped (so you get between N and 2N+10 rows). With the default, a sample has 40 to 90 rows. `0` disables the cap. |
 | `--ports-interval <dur>` | 10s | How often the streaming sampler rebuilds the per-process ports table. Between refreshes the previous snapshot is re-emitted with its `collected_ts` unchanged. Ignored in `--once` mode (always one fresh scan). |
 | `--ports-max <int>` | 2000 | Hard cap on connections collected per refresh (passed straight to gopsutil's `ConnectionsMax`). When hit, `ports.truncated=true`. |
 

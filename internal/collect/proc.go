@@ -16,6 +16,10 @@ import (
 // processes take about 6 s, close to the client's 10 s timeout.
 const DefaultProcScanMax = 10000
 
+// DefaultProcTopN is the default cap of the process list. A sample then
+// has 40 to 90 rows.
+const DefaultProcTopN = 40
+
 // DefaultProcTopIO is the number of rows that the top by I/O rate adds
 // to the top N by CPU% and by RSS.
 const DefaultProcTopIO = 10
@@ -54,7 +58,7 @@ func (p gopsProc) PID() int32 { return p.Pid }
 
 // Proc enumerates processes and returns the union of the top N by CPU%,
 // the top N by RSS and the top DefaultProcTopIO by I/O rate, deduped by
-// PID. The caller should treat 20 as the default TopN. When the host has
+// PID. The caller should use DefaultProcTopN as the default TopN. When the host has
 // more than ScanMax processes, Proc returns only the count with Skipped
 // set.
 //

@@ -237,7 +237,7 @@ func metricGatingFlags() []cli.Flag {
 		&cli.BoolFlag{Name: "no-ports", Usage: "skip per-process ports collection"},
 		&cli.BoolFlag{Name: "no-health", Usage: "skip host health collection"},
 		&cli.BoolFlag{Name: "no-proc-cwd", Usage: "do not send the working folder and repo of processes"},
-		&cli.IntFlag{Name: "top-n", Value: 20, Usage: "top-N cap for process list"},
+		&cli.IntFlag{Name: "top-n", Value: collect.DefaultProcTopN, Usage: "top-N cap for process list"},
 		&cli.IntFlag{Name: "proc-scan-max", Value: collect.DefaultProcScanMax, Usage: "skip the per-process scan above this process count (0 = no limit)"},
 		&cli.DurationFlag{Name: "ports-interval", Value: collect.DefaultPortsInterval, Usage: "ports refresh cadence in streaming mode"},
 		&cli.IntFlag{Name: "ports-max", Value: collect.DefaultPortsMaxConn, Usage: "max connections enumerated per ports refresh"},
