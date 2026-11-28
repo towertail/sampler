@@ -131,6 +131,9 @@ func (p *pusher) run(ctx context.Context, sampleFn SampleFn) error {
 // not fill the journal.
 const authLogEvery = time.Minute
 
+// slowLogEvery limits the slow-sample log line.
+const slowLogEvery = time.Minute
+
 const (
 	maxBackoff     = 30 * time.Second
 	maxAuthBackoff = 5 * time.Minute
@@ -154,6 +157,11 @@ type pusher struct {
 
 	now         func() time.Time
 	lastAuthLog time.Time
+	// lastSlowLog belongs to the collect goroutine.
+	lastSlowLog time.Time
+
+	// kick tells the flush goroutine that the ring has a new sample.
+	kick chan struct{}
 
 	// intervalCh carries the push interval from flush to collect.
 	intervalCh chan time.Duration
@@ -173,8 +181,17 @@ func newPusher(cfg Config, stderr io.Writer) *pusher {
 		stderr: stderr,
 		now:    time.Now,
 
+		kick:       make(chan struct{}, 1),
 		intervalCh: make(chan time.Duration, 1),
 		interval:   cfg.Interval,
+	}
+}
+
+// kickFlush wakes the flush goroutine. Many kicks become one.
+func (p *pusher) kickFlush() {
+	select {
+	case p.kick <- struct{}{}:
+	default:
 	}
 }
 
@@ -204,12 +221,22 @@ func (p *pusher) record(r Result) {
 }
 
 // collect ticks at cfg.Interval and pushes one sample onto the ring.
+// Each sample wakes the flush goroutine.
 func (p *pusher) collect(ctx context.Context, sampleFn SampleFn) {
 	t := time.NewTicker(p.cfg.Interval)
 	defer t.Stop()
 	cur := p.cfg.Interval
+	take := func() {
+		start := time.Now()
+		s := sampleFn()
+		if took := time.Since(start); took > cur {
+			p.logSlowSample(took, cur)
+		}
+		p.ring.push(s)
+		p.kickFlush()
+	}
 	// Emit the first sample immediately so downstream sees data < 1 interval.
-	p.ring.push(sampleFn())
+	take()
 	for {
 		select {
 		case <-ctx.Done():
@@ -220,14 +247,25 @@ func (p *pusher) collect(ctx context.Context, sampleFn SampleFn) {
 				t.Reset(d)
 			}
 		case <-t.C:
-			p.ring.push(sampleFn())
+			take()
 		}
 	}
 }
 
-// flush attempts to POST every cfg.FlushInterval or whenever
-// cfg.BatchSize is reached. On a 410 reply it stores the order and
-// calls cancel.
+// logSlowSample writes the slow-sample line at most once per slowLogEvery.
+// Only the collect goroutine calls it.
+func (p *pusher) logSlowSample(took, interval time.Duration) {
+	now := p.now()
+	if !p.lastSlowLog.IsZero() && now.Sub(p.lastSlowLog) < slowLogEvery {
+		return
+	}
+	p.lastSlowLog = now
+	fmt.Fprintf(p.stderr, "push: sample took %s, more than the interval %s\n", took.Round(time.Millisecond), interval)
+}
+
+// flush sends the ring when a sample arrives (kick) and on every
+// cfg.FlushInterval tick. cfg.FlushInterval is the longest wait. On a
+// 410 reply it stores the order and calls cancel.
 func (p *pusher) flush(ctx context.Context, cancel context.CancelFunc) {
 	t := time.NewTicker(p.cfg.FlushInterval)
 	defer t.Stop()
@@ -241,38 +279,55 @@ func (p *pusher) flush(ctx context.Context, cancel context.CancelFunc) {
 			}
 			return
 		case <-t.C:
-			err := p.attemptFlush(ctx)
-			if err == nil {
-				backoff = time.Second
-				continue
+		case <-p.kick:
+		}
+		err := p.flushAll(ctx)
+		if err == nil {
+			backoff = time.Second
+			continue
+		}
+		var gone *GoneError
+		if errors.As(err, &gone) {
+			p.gone = gone
+			cancel()
+			return
+		}
+		limit, wait := maxBackoff, backoff
+		var fe *flushError
+		if errors.As(err, &fe) {
+			if fe.auth {
+				limit = maxAuthBackoff
 			}
-			var gone *GoneError
-			if errors.As(err, &gone) {
-				p.gone = gone
-				cancel()
-				return
-			}
-			limit, wait := maxBackoff, backoff
-			var fe *flushError
-			if errors.As(err, &fe) {
-				if fe.auth {
-					limit = maxAuthBackoff
-				}
-				wait = max(wait, fe.retryAfter)
-				if !fe.auth {
-					fmt.Fprintf(p.stderr, "push: flush error: %v\n", err)
-				}
-			} else {
+			wait = max(wait, fe.retryAfter)
+			if !fe.auth {
 				fmt.Fprintf(p.stderr, "push: flush error: %v\n", err)
 			}
-			select {
-			case <-ctx.Done():
-				return
-			case <-time.After(wait):
-			}
-			backoff = min(backoff*2, limit)
+		} else {
+			fmt.Fprintf(p.stderr, "push: flush error: %v\n", err)
+		}
+		select {
+		case <-ctx.Done():
+			return
+		case <-time.After(wait):
+		}
+		backoff = min(backoff*2, limit)
+	}
+}
+
+// flushAll sends the whole ring in batches. It runs at most as many
+// rounds as the ring needs at the start. It stops at the first error and
+// while a pause is active.
+func (p *pusher) flushAll(ctx context.Context) error {
+	rounds := (p.ring.len() + p.cfg.BatchSize - 1) / p.cfg.BatchSize
+	for range rounds {
+		if p.now().Before(p.pausedUntil) {
+			return nil
+		}
+		if err := p.attemptFlush(ctx); err != nil {
+			return err
 		}
 	}
+	return nil
 }
 
 // flushError is a rejected push that the flush loop retries.
@@ -560,6 +615,12 @@ func (r *ring) push(s schema.Sample) {
 		r.data = r.data[1:]
 	}
 	r.data = append(r.data, s)
+}
+
+func (r *ring) len() int {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	return len(r.data)
 }
 
 func (r *ring) drain(n int) []schema.Sample {

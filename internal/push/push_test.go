@@ -423,3 +423,106 @@ func TestControlKillProcessKillsChild(t *testing.T) {
 		t.Fatal("child still runs")
 	}
 }
+
+func newBacklogPusher(t *testing.T, replies ...reply) (*pusher, *ingestServer) {
+	t.Helper()
+	is := &ingestServer{replies: replies}
+	srv := httptest.NewServer(is)
+	t.Cleanup(srv.Close)
+	p := newPusher(Config{Endpoint: srv.URL, Token: "tok", BatchSize: 10, Buffer: 100}, io.Discard)
+	return p, is
+}
+
+func TestCollectKicksFlush(t *testing.T) {
+	is := &ingestServer{}
+	srv := httptest.NewServer(is)
+	defer srv.Close()
+	ctx, cancel := context.WithCancel(context.Background())
+	done := make(chan error, 1)
+	go func() {
+		done <- Run(ctx, Config{
+			Endpoint: srv.URL, Token: "tok", Interval: time.Hour, FlushInterval: time.Hour,
+		}, func() schema.Sample { return sample("a") }, io.Discard)
+	}()
+	deadline := time.Now().Add(time.Second)
+	for is.requests() == 0 && time.Now().Before(deadline) {
+		time.Sleep(5 * time.Millisecond)
+	}
+	if is.requests() == 0 {
+		t.Error("no request within 1 s")
+	}
+	cancel()
+	<-done
+}
+
+func TestFlushAllDrainsBacklog(t *testing.T) {
+	p, is := newBacklogPusher(t)
+	for i := 0; i < 25; i++ {
+		p.ring.push(sample(fmt.Sprint(i)))
+	}
+	if err := p.flushAll(context.Background()); err != nil {
+		t.Fatal(err)
+	}
+	var sizes []int
+	next := 0
+	for _, b := range is.batches {
+		sizes = append(sizes, len(b))
+		for _, s := range b {
+			if s.TS != fmt.Sprint(next) {
+				t.Fatalf("sample %q out of order, want %d", s.TS, next)
+			}
+			next++
+		}
+	}
+	if fmt.Sprint(sizes) != "[10 10 5]" {
+		t.Fatalf("batch sizes = %v", sizes)
+	}
+	if n := p.ring.len(); n != 0 {
+		t.Fatalf("ring = %d, want 0", n)
+	}
+}
+
+func TestFlushAllStopsOnPause(t *testing.T) {
+	p, is := newBacklogPusher(t, reply{http.StatusPaymentRequired, `{"retry_after":120}`})
+	for i := 0; i < 25; i++ {
+		p.ring.push(sample(fmt.Sprint(i)))
+	}
+	if err := p.flushAll(context.Background()); err != nil {
+		t.Fatalf("err = %v, want nil", err)
+	}
+	if n := is.requests(); n != 1 {
+		t.Fatalf("requests = %d, want 1", n)
+	}
+	if n := p.ring.len(); n != 25 {
+		t.Fatalf("ring = %d, want 25", n)
+	}
+}
+
+func TestFlushAllStopsOnError(t *testing.T) {
+	p, is := newBacklogPusher(t, reply{status: http.StatusInternalServerError})
+	for i := 0; i < 25; i++ {
+		p.ring.push(sample(fmt.Sprint(i)))
+	}
+	var fe *flushError
+	if err := p.flushAll(context.Background()); !errors.As(err, &fe) {
+		t.Fatalf("err = %v, want flushError", err)
+	}
+	if n := is.requests(); n != 1 {
+		t.Fatalf("requests = %d, want 1", n)
+	}
+}
+
+func TestCollectLogsSlowSample(t *testing.T) {
+	stderr := &bytes.Buffer{}
+	p := newPusher(Config{Endpoint: "http://127.0.0.1:1", Token: "tok", Interval: 20 * time.Millisecond, Buffer: 100}, stderr)
+	p.now = func() time.Time { return time.Unix(1000, 0) }
+	ctx, cancel := context.WithTimeout(context.Background(), 300*time.Millisecond)
+	defer cancel()
+	p.collect(ctx, func() schema.Sample {
+		time.Sleep(40 * time.Millisecond)
+		return sample("a")
+	})
+	if n := strings.Count(stderr.String(), "push: sample took"); n != 1 {
+		t.Fatalf("slow lines = %d, want 1\n%s", n, stderr.String())
+	}
+}
