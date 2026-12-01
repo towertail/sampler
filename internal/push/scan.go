@@ -3,7 +3,6 @@ package push
 import (
 	"bufio"
 	"bytes"
-	"compress/gzip"
 	"context"
 	"encoding/json"
 	"errors"
@@ -26,14 +25,8 @@ const (
 	msgScanBusy    = "a scan already runs on this host"
 )
 
-const (
-	// maxResultGzip is the server limit for the result PUT body.
-	maxResultGzip = 16 << 20
-	// maxScanLine is the longest line that the runner reads from a scan.
-	maxScanLine = 256 << 20
-	// resultRetries is the number of PUT retries after the first attempt.
-	resultRetries = 3
-)
+// maxScanLine is the longest line that the runner reads from a scan.
+const maxScanLine = 256 << 20
 
 // ScanProcess is a started scan. Stdout gives its NDJSON lines. Stop
 // asks the scan to stop: it then writes a cancelled line and ends.
@@ -110,9 +103,7 @@ type ScanRunner struct {
 	client   *http.Client
 	start    ScanStarter
 	stderr   io.Writer
-	// backoff is the wait before the first result PUT retry. It doubles
-	// for each retry.
-	backoff time.Duration
+	results  *resultClient
 
 	mu      sync.Mutex
 	running bool
@@ -129,7 +120,7 @@ func NewScanRunner(cfg Config, client *http.Client, start ScanStarter, stderr io
 		client:   client,
 		start:    start,
 		stderr:   stderr,
-		backoff:  time.Second,
+		results:  newResultClient(cfg, client, stderr),
 	}
 }
 
@@ -282,64 +273,9 @@ func (r *ScanRunner) postLine(ctx context.Context, jobID string, line []byte) (b
 	return body.Cancel, nil
 }
 
-// putResult gzips the result line in memory and PUTs it. It retries
-// network errors, 429 and 5xx resultRetries times with backoff.
+// putResult sends the result line of a job.
 func (r *ScanRunner) putResult(ctx context.Context, jobID string, line []byte) error {
-	var buf bytes.Buffer
-	gz := gzip.NewWriter(&buf)
-	if _, err := gz.Write(line); err != nil {
-		return err
-	}
-	if err := gz.Close(); err != nil {
-		return err
-	}
-	if buf.Len() > maxResultGzip {
-		return fmt.Errorf("the result is %d bytes after gzip, more than 16 MiB", buf.Len())
-	}
-	body := buf.Bytes()
-
-	wait := r.backoff
-	var err error
-	for attempt := 0; attempt <= resultRetries; attempt++ {
-		if attempt > 0 {
-			select {
-			case <-ctx.Done():
-				return ctx.Err()
-			case <-time.After(wait):
-			}
-			wait *= 2
-		}
-		var retry bool
-		retry, err = r.putOnce(ctx, jobID, body)
-		if err == nil || !retry {
-			return err
-		}
-		fmt.Fprintf(r.stderr, "push: disk scan %s: result attempt %d: %v\n", jobID, attempt+1, err)
-	}
-	return err
-}
-
-// putOnce sends the result one time. It returns true when a retry can help.
-func (r *ScanRunner) putOnce(ctx context.Context, jobID string, body []byte) (bool, error) {
-	req, err := r.request(ctx, http.MethodPut, jobID, "/result", body)
-	if err != nil {
-		return false, err
-	}
-	req.Header.Set("Content-Type", "application/json")
-	req.Header.Set("Content-Encoding", "gzip")
-	resp, err := r.client.Do(req)
-	if err != nil {
-		return true, err
-	}
-	defer resp.Body.Close()
-	switch {
-	case resp.StatusCode < 300:
-		return false, nil
-	case resp.StatusCode == http.StatusTooManyRequests || resp.StatusCode >= 500:
-		return true, fmt.Errorf("result: server %d", resp.StatusCode)
-	default:
-		return false, fmt.Errorf("result: server %d", resp.StatusCode)
-	}
+	return r.results.put(ctx, "/v1/disk-scans/"+url.PathEscape(jobID)+"/result", line)
 }
 
 func (r *ScanRunner) request(ctx context.Context, method, jobID, suffix string, body []byte) (*http.Request, error) {

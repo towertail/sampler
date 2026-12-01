@@ -79,6 +79,7 @@ jobs:
           n="$(jq '.binaries | length' "$OUT/manifest.json")"
           [[ "$n" == 7 ]] || { echo "manifest has $n binaries, want 7"; exit 1; }
           cmp testdata/sample-v1.json "$OUT/sample-v1.json"
+          cmp testdata/agent-detail-v1.json "$OUT/agent-detail-v1.json"
           want="towertail-sampler $(jq -r .version "$OUT/manifest.json")+$(git rev-parse --short=7 HEAD)"
           got="$("$OUT/linux-amd64/towertail-sampler" --version)"
           echo "$got"

@@ -197,7 +197,7 @@ The fixtures `testdata/scan-linux.ndjson`, `testdata/scan-darwin.ndjson` and `te
 | `--ports-interval <dur>` | 10s | How often the streaming sampler rebuilds the per-process ports table. Between refreshes the previous snapshot is re-emitted with its `collected_ts` unchanged. Ignored in `--once` mode (always one fresh scan). |
 | `--ports-max <int>` | 2000 | Hard cap on connections collected per refresh (passed straight to gopsutil's `ConnectionsMax`). When hit, `ports.truncated=true`. |
 
-The `scan` subcommand has its own flags (§3.4). The `push` and `start` subcommands have their own flags (§3.5). No other flags for v1. The `start` command saves its flags in `sampler.json` (§2). The other modes read no config file. No env vars beyond what Go reads by default.
+The `scan` subcommand has its own flags (§3.4). The `agents` and `kill` subcommands have their own flags (§3.6, §3.7). The `push` and `start` subcommands have their own flags (§3.5). No other flags for v1. The `start` command saves its flags in `sampler.json` (§2). The other modes read no config file. No env vars beyond what Go reads by default.
 
 ### 3.5 Push mode (experimental)
 
@@ -211,11 +211,11 @@ Push mode sends samples over HTTPS to a Towertail server. The server contract is
 
 | Flag | Default | Purpose |
 |---|---|---|
-| `--allow-control` | off | Do the `kill_process` control messages. |
+| `--allow-control` | off | Do the `kill_process` control messages. They also stop the children (see "Kill" below). |
 | `--allow-disk-scan` | off | Do the `disk_scan` control messages. |
 | `--no-proc-cwd` | off | Do not send `cwd` and `repo`. `start` saves the value as `no_proc_cwd` in `sampler.json`. |
 | `--no-agents` | off | Do not send `agents` and `agent_pid`. `start` saves the value as `no_agents` in `sampler.json`. |
-| `--heartbeat <dur>` | 15s | Time between polls of `GET /v1/control/next`. The sampler polls only when `--allow-control` or `--allow-disk-scan` is on. |
+| `--heartbeat <dur>` | 15s | Time between polls of `GET /v1/control/next`. The sampler polls when `--allow-control` or `--allow-disk-scan` is on, and also when agents are on (no `--no-agents`), because `agent_detail` is on by default. |
 
 **Send timing.** The sampler sends each sample as soon as it has collected it. The flush period is the longest wait. After a good send, the sampler sends the rest of the buffer at once, in batches. `push` has the flags `--flush` (default 5 s) and `--batch` (default 10). `start` has no such flags, and it uses these defaults. A collection that takes longer than the interval writes `push: sample took …` in the log, at most once a minute.
 
@@ -274,6 +274,74 @@ Push mode sends samples over HTTPS to a Towertail server. The server contract is
 - It gzips the `result` line in memory and sends it with `PUT /v1/disk-scans/{job}/result`. It tries again 3 times after a network error, 429 or 5xx, with 1 s, 2 s and 4 s between the attempts. When the PUT fails, or the gzip body is more than 16 MiB, it posts an `error` line.
 - When the scan stops with no last line, the sampler posts an `error` line.
 - The sampler writes no scan data to disk.
+
+**Agent detail.** On an `agent_detail` message, the sampler reads the detail of one process and its AI agent (§3.6) and sends it. The gate is the agents feature: the message works by default and `--no-agents` turns it off. It needs no `--allow-control`.
+
+- The payload is `{"job_id":"…","pid":N,"start_ts":"…"}`. The sampler runs the read in the push process, with a limit of 10 s. It runs one job at a time.
+- It gzips the `AgentDetail` JSON and sends it with `PUT /v1/agents/{job}/detail` (no wrapper). It tries again 3 times after a network error, 429 or 5xx, as for a scan result. A read that fails (the process is gone or the start time differs) sends the body `{"v":1,"ts":"…","pid":N,"start_ts":"…","chain":[],"tree":[],"error":"…"}`.
+- With `--no-agents`, the sampler sends `{"error":"agent detail is off on this host: run the sampler without --no-agents"}`. For a second job while one runs, it sends `{"error":"an agent detail job already runs"}`.
+- The sampler writes no detail data to disk.
+
+**Kill.** A `kill_process` message needs `--allow-control`. The payload is `{"pid":N,"start_ts":"…","tree":true,"grace_s":5}`. Only `pid` is required.
+
+- A payload with only `pid` sends SIGKILL to that process (Windows: `taskkill /F`). This is the behavior of older samplers, which ignore the other keys.
+- With `start_ts`, the sampler compares it with the start time of the process and refuses a pid that has a new start time. It also checks the start time again before each signal that follows the grace wait.
+- With `tree`, the sampler stops the process and all its descendants, deepest first.
+- It sends SIGTERM to each target, waits `grace_s` seconds (default 5 when `start_ts` or `tree` is set, and at most 60), and then sends SIGKILL to each target that still runs with the same start time. The wait polls the process table every 100 ms and ends when all targets are gone. A message with `tree` or `start_ts` and no `grace_s` uses 5 s.
+- Windows has no SIGTERM. With a grace, the sampler runs `taskkill /PID <pid> [/T]` for the root (`/T` only with `tree`), waits, and then runs `taskkill /PID <pid> /F` for each target that still runs, deepest first. With no grace it runs `/F` for each target.
+- It refuses pid 0, pid 1, the sampler itself, and any target list that holds an ancestor of the sampler. A refusal sends no signal.
+- The stop runs in its own goroutine, so a grace wait does not stop the heartbeat. The sampler logs `push: kill_process: …`.
+
+### 3.6 Agents subcommand
+
+```
+towertail-sampler agents --pid <pid> --start <start_ts> [--no-proc-cwd]
+```
+
+Writes the detail of one process and the AI agent that owns it as one JSON line (`AgentDetail`). The apps run it over SSH. Push mode sends the same JSON for an `agent_detail` message (§3.5).
+
+| Flag | Purpose |
+|---|---|
+| `--pid <int>` | The pid. Required. |
+| `--start <start_ts>` | The start time of the process, as in `start_ts` of a sample. Required. It protects against a reused pid. |
+| `--no-proc-cwd` | Do not send `cwd` and `repo`. |
+
+Output keys: `v` (1), `ts`, `pid`, `start_ts`, `agent`, `chain`, `tree`, `error`.
+
+- `chain`: the ancestors of `pid`, outer to inner (pid 1 first, the parent of `pid` last).
+- `tree`: `pid` and all its descendants, `pid` first. Each row is a `procs.items[]` row (`pid, ppid, name, cmd, user, cpu_pct, rss, threads, start_ts, cwd, repo, agent_pid`). The rows of `tree` have CPU over a 500 ms window. The rows of `chain` have `cpu_pct` 0.
+- `agent`: the agent that owns `pid`, as an `agents.items[]` item with fresh detail. The driver stack is in `agent.drivers`, outer to inner, with `ctx`. `cpu_pct`, `rss` and `top` count only the owned processes that are in `tree`. Omitted when no agent owns `pid`.
+- `error`: set only on failure. Then `chain` and `tree` are empty arrays.
+
+Exit codes: 0 for success, 1 when the process is gone or the pid has a new start time (the line has `pid`, `start_ts` and `error`), 2 for a bad flag (same line shape).
+
+Cost: one table read and one 500 ms window on the tree only. The command loads and saves the one-shot cache of §4 (`~/.towertail/agents-cache.json`). The environment reads follow the allow-list of §7.
+
+### 3.7 Kill subcommand
+
+```
+towertail-sampler kill --pid <pid> --start <start_ts> [--tree] [--grace <s>]
+```
+
+Stops a process, and with `--tree` its descendants, and writes one JSON line (`KillResult`). The Mac and Windows apps use it over SSH and on the local host to stop an agent. The old process tables keep their own kill.
+
+| Flag | Default | Purpose |
+|---|---|---|
+| `--pid <int>` | | The pid. Required. |
+| `--start <start_ts>` | | The start time of the process. Required. The command refuses a pid that has a new start time. |
+| `--tree` | off | Stop the descendants too, deepest first. |
+| `--grace <s>` | 5 | Seconds between the soft stop and the hard stop, from 0 to 60. `0` sends SIGKILL at once. |
+
+Output keys: `pid`, `start_ts`, `termed`, `killed`, `gone`, `error`. The arrays are `[]` when empty, never `null`.
+
+- `termed`: the pids that got SIGTERM (Windows: `taskkill` with no `/F`).
+- `killed`: the pids that got SIGKILL (Windows: `taskkill /F`).
+- `gone`: the pids that ended before a signal.
+- A process that ends after SIGTERM is in `termed` only.
+
+The stop follows the rules of "Kill" in §3.5: the start time check before each signal, deepest first, SIGTERM then SIGKILL after the grace, and the refusal of pid 0, pid 1, the sampler and its ancestors. On Windows, with a grace and `--tree`, the command runs `taskkill /PID <pid> /T` for the root, waits, and runs `taskkill /PID <pid> /F` for each survivor, deepest first.
+
+Exit codes: 0 when the stop ran (also when some targets are in `gone`), 1 when the process is gone, has a new start time or is protected (the line has `error`), 2 for a bad flag (the line has `error`). The command ignores SIGHUP, so a closed SSH session does not end the stop between the two signals.
 
 ---
 
@@ -437,6 +505,7 @@ One JSON object per sample. Newline-delimited in streaming mode. Fields are stab
   - `items[].top`: the owned process with the most CPU. Omitted when the agent owns no other process.
   - `idle.items[]`: up to 100 short rows of the idle sessions, most CPU first. A row has `pid`, `start_ts`, `kind`, `headless`, `parent_pid`, `session` (`id`, `title` and `status` only), `driver` (the kind of the primary driver), `cpu_pct` and `rss`. It has no `drivers` and no `top`. `idle.count` can be larger than the length of `items`.
   - Cost: the scan reads the environment of a process only for the keys of the profiles (§7). Detail reads (titles, tmux and Orca names) run in the background and show in a later sample. In `--once` mode the sampler waits at most 1 s for them. It then saves them in `~/.towertail/agents-cache.json` (mode 0600), and the next `--once` run shows them at once. The file holds titles and context, no environment value. Entries older than 24 h are dropped.
+- **`AgentDetail`** (§3.6, the `agent_detail` result): the shape and its fixture are `pkg/schema/agents.go` and `testdata/agent-detail-v1.json`. The `v` key has its own version, `AgentDetailVersion`. A client must ignore keys that it does not know.
 - **`ports`**: per-process aggregate of open sockets. Refreshed every `--ports-interval` (default 10s) in streaming mode and re-emitted unchanged in between — `collected_ts` is the wall-clock when the snapshot was actually built and lets the client render staleness. Omitted when `--no-ports` is set. `root` mirrors `procs.root` (matters because non-root on Linux can see system-wide listeners but PIDs for *other users'* sockets come back as 0). `total` is the number of connections gopsutil returned; `truncated=true` when `max_conn` was hit and some connections are not represented. Each `items[]` row is one PID: `listen_tcp` / `listen_udp` are sorted, deduped local ports the process is listening on, `est_out` / `est_in` count outbound vs inbound ESTABLISHED TCP connections (inbound = peer connected to one of our listeners; outbound = we connected to a peer), `udp_sockets` counts UDP sockets without a peer (UDP is connectionless — this is "how many open UDP ports this process holds"), `top_remote_ports` is the most-frequent remote ports for outbound connections capped at 5 entries (so the UI can spot "talking to a lot of :443" patterns). Listening sockets and processes with no sockets are skipped — empty `items[]` is normal on a quiet host. Aggregating server-side keeps the wire payload bounded (≤50 rows in practice) regardless of connection count.
 
 Omitted fields for v1: per-CPU breakdown, temperature, GPU, sensors, per-process network bytes (not exposed by Linux or macOS kernels without root + eBPF / private frameworks). Per-process disk I/O **is** included but may be `null` per-row on Linux without `CAP_SYS_PTRACE` and is always `null` on macOS.
@@ -588,8 +657,9 @@ The build script iterates the seven triples, runs the Go build, and writes `<tri
 - **Integration** via Docker: `test/linux-amd64.dockerfile` (planned) boots Debian slim, drops a known load, runs `sampler --once`, asserts schema and plausible ranges. Same for Alpine (musl) to catch cgo surprises.
 - **macOS integration** has to run on the dev machine directly (no darwin-in-docker). A simple `go test -tags=integration` with `runtime.GOOS == "darwin"` gates.
 - **Schema contract test** in Go: `pkg/schema` decodes `testdata/sample-v1.json` with unknown fields disallowed, encodes it again, and checks that each JSON key of the schema types is in the fixture. `cmd/sampler` builds one live sample and checks that each key is in the fixture.
+- **Agent detail contract test.** `pkg/schema` decodes `testdata/agent-detail-v1.json` with unknown fields disallowed, and checks that the fixture holds each key of `AgentDetail`. The kill tests use fake process tables and, on unix, a process tree that the test starts itself.
 - **Scan contract test.** `internal/scan` makes `testdata/scan-<os>.ndjson` from fake trees (`go test ./internal/scan -run TestGoldenFixtures -update`) and fails when a fixture is out of date. `pkg/schema` decodes each line with unknown fields disallowed and checks that the fixtures hold each key of the scan types. The scan tests also run each `sh` command in bash and each `pwsh` command in PowerShell (when it is installed) with awkward folder names.
-- **Schema contract test** on the client side: decode the same fixture into the client `Sample` type and fail on unknown fields. Each sampler release ships `sample-v1.json` and the `scan-<os>.ndjson` fixtures as assets for these tests.
+- **Schema contract test** on the client side: decode the same fixture into the client `Sample` type and fail on unknown fields. Each sampler release ships `sample-v1.json`, `agent-detail-v1.json` and the `scan-<os>.ndjson` fixtures as assets for these tests.
 
 ---
 

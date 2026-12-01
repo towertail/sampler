@@ -589,24 +589,27 @@ func TestDescribe(t *testing.T) {
 	eng := newEngine(fa, nil, Options{})
 	ctx := context.Background()
 
-	it, err := eng.Describe(ctx, tbl, 110, 0, false)
+	it, owner, err := eng.Describe(ctx, tbl, nil, 110, 0, false)
 	if err != nil || it == nil {
 		t.Fatalf("Describe = %v, %v", it, err)
 	}
 	if it.PID != 100 || it.Session == nil || it.Session.Title != "detailed" || len(it.Drivers) != 1 {
 		t.Errorf("item = %+v", it)
 	}
-	if _, err := eng.Describe(ctx, tbl, 100, 12345, false); err != proctree.ErrReused {
+	if owner[110] != 100 {
+		t.Errorf("owner = %v", owner)
+	}
+	if _, _, err := eng.Describe(ctx, tbl, nil, 100, 12345, false); err != proctree.ErrReused {
 		t.Errorf("wrong start: err = %v, want ErrReused", err)
 	}
-	if _, err := eng.Describe(ctx, tbl, 999, 0, false); err != proctree.ErrGone {
+	if _, _, err := eng.Describe(ctx, tbl, nil, 999, 0, false); err != proctree.ErrGone {
 		t.Errorf("missing pid: err = %v, want ErrGone", err)
 	}
-	if it, err := eng.Describe(ctx, tbl, 120, 0, false); it != nil || err != nil {
+	if it, own, err := eng.Describe(ctx, tbl, nil, 120, 0, false); it != nil || err != nil || own == nil {
 		t.Errorf("no agent: got %v, %v", it, err)
 	}
 	// Describe runs Detail each time and keeps no cache.
-	eng.Describe(ctx, tbl, 100, 0, false)
+	eng.Describe(ctx, tbl, nil, 100, 0, false)
 	if fa.detailCalls() != 2 || len(eng.cache) != 0 {
 		t.Errorf("Detail calls = %d, cache = %d", fa.detailCalls(), len(eng.cache))
 	}

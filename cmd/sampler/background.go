@@ -65,7 +65,7 @@ func startFlags() []cli.Flag {
 		&cli.StringFlag{Name: "join", Usage: "one-use join token: trade it for a sampler token"},
 		&cli.StringFlag{Name: "name", Usage: "host name for --join (default: the host name)"},
 		&cli.DurationFlag{Name: "interval", Value: defaultEvery, Usage: "sample cadence"},
-		&cli.BoolFlag{Name: "allow-control", Usage: "allow server-issued control messages (kill_process)"},
+		&cli.BoolFlag{Name: "allow-control", Usage: "allow server-issued control messages (kill_process, with children)"},
 		&cli.BoolFlag{Name: "allow-disk-scan", Usage: "allow server-issued disk scans (disk_scan)"},
 		&cli.BoolFlag{Name: "insecure", Usage: "accept self-signed TLS certs"},
 		&cli.BoolFlag{Name: "no-proc-cwd", Usage: "do not send the working folder and repo of processes"},
@@ -313,6 +313,9 @@ func runForeground(ctx context.Context, c *cli.Command, h daemon.Home, b bootMan
 	}
 	sw := newProcCwdSwitch(opts.noProcCwd, h.SetNoProcCwd, log)
 	pcfg.OnProcCwd = sw.Apply
+	if ag != nil {
+		pcfg.AgentDetail = ag.detailFn(sw)
+	}
 	err = runPush(ctx, pcfg, sw.sampleFn(opts, pc, ag), h, b, log)
 	fmt.Fprintln(log, "stop")
 	return err

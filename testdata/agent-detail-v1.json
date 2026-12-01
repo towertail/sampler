@@ -1,0 +1,27 @@
+{
+  "v": 1,
+  "ts": "2026-04-20T19:42:07.103Z",
+  "pid": 62092,
+  "start_ts": "2026-04-20T19:01:12.000Z",
+  "agent": {
+    "pid": 62092, "start_ts": "2026-04-20T19:01:12.000Z", "kind": "claude", "headless": false, "parent_pid": 62060,
+    "session": { "id": "3f9a1b64-2c7d-4e5f-8a90-1b2c3d4e5f60", "title": "Speed up the build", "status": "busy", "version": "2.1.0", "model": "claude-opus-4" },
+    "drivers": [
+      { "kind": "orca", "pid": 61890, "start_ts": "2026-04-20T18:50:03.000Z", "ctx": { "worktree": "build-speed" } },
+      { "kind": "shell", "pid": 62060, "start_ts": "2026-04-20T19:01:10.000Z", "primary": true, "ctx": { "shell": "bash" } }
+    ],
+    "cwd": "/Users/dev/app", "repo": "/Users/dev/app", "cpu_pct": 481.2, "rss": 1073741824, "procs": 4,
+    "top": { "pid": 62390, "name": "swiftpm-testing-helper", "cpu_pct": 470.5 }
+  },
+  "chain": [
+    { "pid": 1, "name": "launchd", "cpu_pct": 0.1, "rss": 18874368, "start_ts": "2026-04-18T06:00:00.000Z" },
+    { "pid": 61890, "ppid": 1, "name": "Orca", "cmd": "/Applications/Orca.app/Contents/MacOS/Orca", "user": "dev", "cpu_pct": 1.4, "rss": 251658240, "threads": 42, "start_ts": "2026-04-20T18:50:03.000Z" },
+    { "pid": 62060, "ppid": 61890, "name": "bash", "cmd": "bash -l", "user": "dev", "cpu_pct": 0, "rss": 4194304, "threads": 1, "start_ts": "2026-04-20T19:01:10.000Z", "cwd": "/Users/dev/app", "repo": "/Users/dev/app" }
+  ],
+  "tree": [
+    { "pid": 62092, "ppid": 62060, "name": "claude", "cmd": "claude --resume", "user": "dev", "cpu_pct": 10.7, "rss": 524288000, "threads": 24, "start_ts": "2026-04-20T19:01:12.000Z", "cwd": "/Users/dev/app", "repo": "/Users/dev/app", "agent_pid": 62092 },
+    { "pid": 62301, "ppid": 62092, "name": "bash", "cmd": "bash -c swift test", "user": "dev", "cpu_pct": 0, "rss": 4194304, "threads": 1, "start_ts": "2026-04-20T19:40:01.000Z", "cwd": "/Users/dev/app", "repo": "/Users/dev/app", "agent_pid": 62092 },
+    { "pid": 62388, "ppid": 62301, "name": "swift-test", "cmd": "swift test", "user": "dev", "cpu_pct": 0.4, "rss": 73400320, "threads": 8, "start_ts": "2026-04-20T19:40:02.000Z", "cwd": "/Users/dev/app", "repo": "/Users/dev/app", "agent_pid": 62092 },
+    { "pid": 62390, "ppid": 62388, "name": "swiftpm-testing-helper", "cmd": "swiftpm-testing-helper --test-bundle-path .build/debug", "user": "dev", "cpu_pct": 470.5, "rss": 471859200, "threads": 16, "start_ts": "2026-04-20T19:40:30.000Z", "cwd": "/Users/dev/app", "repo": "/Users/dev/app", "agent_pid": 62092 }
+  ]
+}

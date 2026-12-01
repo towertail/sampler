@@ -143,7 +143,7 @@ func newCLI(stdout, stderr io.Writer) *cli.Command {
 					&cli.DurationFlag{Name: "flush", Value: 5 * time.Second, Usage: "max flush period"},
 					&cli.IntFlag{Name: "batch", Value: 10, Usage: "max samples per batch"},
 					&cli.IntFlag{Name: "buffer", Value: 1000, Usage: "ring buffer size"},
-					&cli.BoolFlag{Name: "allow-control", Usage: "allow server-issued control messages (kill_process)"},
+					&cli.BoolFlag{Name: "allow-control", Usage: "allow server-issued control messages (kill_process, with children)"},
 					&cli.BoolFlag{Name: "allow-disk-scan", Usage: "allow server-issued disk scans (disk_scan)"},
 					&cli.DurationFlag{Name: "heartbeat", Value: 15 * time.Second, Usage: "control long-poll cadence"},
 					&cli.BoolFlag{Name: "insecure", Usage: "accept self-signed TLS certs"},
@@ -179,6 +179,9 @@ func newCLI(stdout, stderr io.Writer) *cli.Command {
 					}
 					sw := newProcCwdSwitch(opts.noProcCwd, nil, stderr)
 					pcfg.OnProcCwd = sw.Apply
+					if ag != nil {
+						pcfg.AgentDetail = ag.detailFn(sw)
+					}
 					return runPush(ctx, pcfg, sw.sampleFn(opts, pc, ag), daemon.Home{}, nil, stderr)
 				},
 			},
@@ -201,6 +204,31 @@ func newCLI(stdout, stderr io.Writer) *cli.Command {
 				Action: runStatus,
 			},
 			bootCommand(),
+			{
+				Name:  "agents",
+				Usage: "write the detail of one process and its AI agent as one JSON line",
+				Flags: []cli.Flag{
+					&cli.IntFlag{Name: "pid", Usage: "pid of the process"},
+					&cli.StringFlag{Name: "start", Usage: "start_ts of the process, from a sample"},
+					&cli.BoolFlag{Name: "no-proc-cwd", Usage: "do not send the working folder and repo of processes"},
+				},
+				Action: func(ctx context.Context, c *cli.Command) error {
+					return runAgents(ctx, c, stdout)
+				},
+			},
+			{
+				Name:  "kill",
+				Usage: "stop a process, and with --tree its children, and write one JSON line",
+				Flags: []cli.Flag{
+					&cli.IntFlag{Name: "pid", Usage: "pid of the process"},
+					&cli.StringFlag{Name: "start", Usage: "start_ts of the process, from a sample"},
+					&cli.BoolFlag{Name: "tree", Usage: "stop the children too, deepest first"},
+					&cli.IntFlag{Name: "grace", Value: 5, Usage: "seconds between the soft stop and the hard stop (0 to 60; 0 stops hard at once)"},
+				},
+				Action: func(ctx context.Context, c *cli.Command) error {
+					return runKill(ctx, c, stdout)
+				},
+			},
 			{
 				Name:  "scan",
 				Usage: "scan the disk usage below a folder and write NDJSON lines",

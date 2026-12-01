@@ -2,7 +2,7 @@
 // HTTPS. It buffers samples in-memory, flushes them as NDJSON (gzip
 // encoded), and retries with backoff on network / 5xx errors. A
 // concurrent heartbeat goroutine long-polls the control endpoint when
-// AllowControl or AllowDiskScan is true.
+// AllowControl or AllowDiskScan is true, or AgentDetail is set.
 package push
 
 import (
@@ -16,12 +16,12 @@ import (
 	"io"
 	"net/http"
 	"net/url"
-	"os"
 	"strconv"
 	"strings"
 	"sync"
 	"time"
 
+	"github.com/towertail/sampler/internal/proctree"
 	"github.com/towertail/sampler/pkg/schema"
 )
 
@@ -41,6 +41,8 @@ type Config struct {
 	Recorder Recorder
 	// UserAgent is sent with each ingest request. Empty sends the Go default.
 	UserAgent string
+	// AgentDetail reads the detail for agent_detail jobs. Nil refuses them.
+	AgentDetail AgentDetailFn
 	// OnProcCwd gets the proc_cwd key of an ingest reply: true sends the
 	// working folders. Nil ignores the key. The flush goroutine calls it.
 	OnProcCwd func(send bool)
@@ -102,7 +104,7 @@ func Run(ctx context.Context, cfg Config, sampleFn SampleFn, stderr io.Writer) e
 	return newPusher(cfg, stderr).run(ctx, sampleFn)
 }
 
-// run starts the goroutines and waits for them and for a running scan.
+// run starts the goroutines and waits for them and for the running jobs.
 // A 410 reply stops all of them and run returns the *GoneError.
 func (p *pusher) run(ctx context.Context, sampleFn SampleFn) error {
 	ctx, cancel := context.WithCancel(ctx)
@@ -114,13 +116,15 @@ func (p *pusher) run(ctx context.Context, sampleFn SampleFn) error {
 	wg.Add(1)
 	go func() { defer wg.Done(); p.flush(ctx, cancel) }()
 
-	if p.cfg.AllowControl || p.cfg.AllowDiskScan {
+	if p.cfg.AllowControl || p.cfg.AllowDiskScan || p.cfg.AgentDetail != nil {
 		wg.Add(1)
 		go func() { defer wg.Done(); p.heartbeat(ctx) }()
 	}
 
 	wg.Wait()
 	p.scans.Wait()
+	p.details.Wait()
+	p.stops.Wait()
 	if p.gone != nil {
 		return p.gone
 	}
@@ -153,7 +157,13 @@ type pusher struct {
 	client *http.Client
 	ring   *ring
 	scans  *ScanRunner
-	stderr io.Writer
+	// details runs agent_detail jobs. stopper runs kill_process messages,
+	// each in its own goroutine (stops), so a grace wait does not block
+	// the heartbeat.
+	details *DetailRunner
+	stopper stopper
+	stops   sync.WaitGroup
+	stderr  io.Writer
 
 	now         func() time.Time
 	lastAuthLog time.Time
@@ -174,12 +184,14 @@ type pusher struct {
 func newPusher(cfg Config, stderr io.Writer) *pusher {
 	client := httpClient(cfg.Insecure)
 	return &pusher{
-		cfg:    cfg,
-		client: client,
-		ring:   newRing(cfg.Buffer),
-		scans:  NewScanRunner(cfg, client, ExecScanStarter(stderr), stderr),
-		stderr: stderr,
-		now:    time.Now,
+		cfg:     cfg,
+		client:  client,
+		ring:    newRing(cfg.Buffer),
+		scans:   NewScanRunner(cfg, client, ExecScanStarter(stderr), stderr),
+		details: NewDetailRunner(cfg, client, stderr),
+		stopper: proctree.NewStopper(),
+		stderr:  stderr,
+		now:     time.Now,
 
 		kick:       make(chan struct{}, 1),
 		intervalCh: make(chan time.Duration, 1),
@@ -528,6 +540,10 @@ func (p *pusher) pollControl(ctx context.Context) {
 		if err := p.scans.Handle(ctx, msg); err != nil {
 			fmt.Fprintf(p.stderr, "push: disk_scan: %v\n", err)
 		}
+	case schema.ControlKindAgentDetail:
+		if err := p.details.Handle(ctx, msg); err != nil {
+			fmt.Fprintf(p.stderr, "push: agent_detail: %v\n", err)
+		}
 	case schema.ControlKindKillProcess:
 		if !p.cfg.AllowControl {
 			fmt.Fprintln(p.stderr, "push: kill_process: refused, --allow-control is off")
@@ -537,25 +553,47 @@ func (p *pusher) pollControl(ctx context.Context) {
 		if err := json.Unmarshal(msg.Payload, &payload); err != nil {
 			return
 		}
-		if err := killProcess(int(payload.PID)); err != nil {
-			fmt.Fprintf(p.stderr, "push: kill_process: %v\n", err)
-		}
+		p.kill(ctx, payload)
 	}
 }
 
-// killProcess refuses init and the sampler itself.
-func killProcess(pid int) error {
-	if pid <= 1 {
-		return fmt.Errorf("refuse pid %d", pid)
+// stopper stops processes. proctree.Stopper is the real one.
+type stopper interface {
+	Stop(ctx context.Context, r proctree.StopRequest) (proctree.StopResult, error)
+}
+
+// defaultGrace is the wait between SIGTERM and SIGKILL when the payload
+// has no grace_s.
+const defaultGrace = 5 * time.Second
+
+// kill stops the process of a kill_process payload in a new goroutine. A
+// payload with only pid sends SIGKILL to that process.
+func (p *pusher) kill(ctx context.Context, pl schema.KillProcessPayload) {
+	req := proctree.StopRequest{PID: pl.PID, Tree: pl.Tree}
+	if pl.StartTS != "" {
+		ms, err := proctree.ParseStart(pl.StartTS)
+		if err != nil {
+			fmt.Fprintf(p.stderr, "push: kill_process: bad start_ts: %v\n", err)
+			return
+		}
+		req.StartMS = ms
 	}
-	if pid == os.Getpid() {
-		return fmt.Errorf("refuse own pid %d", pid)
+	switch {
+	case pl.GraceS > 0:
+		req.Grace = time.Duration(pl.GraceS) * time.Second
+	case pl.StartTS != "" || pl.Tree:
+		req.Grace = defaultGrace
 	}
-	proc, err := os.FindProcess(pid)
-	if err != nil {
-		return err
-	}
-	return proc.Kill()
+	p.stops.Add(1)
+	go func() {
+		defer p.stops.Done()
+		res, err := p.stopper.Stop(ctx, req)
+		if err != nil {
+			fmt.Fprintf(p.stderr, "push: kill_process: pid %d: %v\n", req.PID, err)
+			return
+		}
+		fmt.Fprintf(p.stderr, "push: kill_process: pid %d: termed %v, killed %v, gone %v\n", req.PID, res.Termed, res.Killed, res.Gone)
+	}()
 }
 
 func encodeBatch(samples []schema.Sample) ([]byte, error) {

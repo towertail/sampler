@@ -30,6 +30,8 @@ Supported targets (7 triples): `linux-amd64`, `linux-arm64`, `linux-armv7`, `dar
 | stream | `towertail-sampler stream --interval 1s` or `--interval 1s` | Write one NDJSON line per tick until stdin closes. |
 | self-check | `towertail-sampler self-check` or `--self-check` | Collect one sample, discard it, and print `ok`. |
 | version | `towertail-sampler version`, `--version` or `-V` | Print `towertail-sampler <version>+<sha>`. |
+| agents | `towertail-sampler agents --pid <pid> --start <start_ts>` | Write the chain, the process tree and the AI agent of one process as one JSON line. It needs no flag to turn on. |
+| kill | `towertail-sampler kill --pid <pid> --start <start_ts> --tree` | Stop a process and, with `--tree`, its children, deepest first. Write the result as one JSON line. |
 | push (experimental) | `towertail-sampler push --endpoint <url> --token <token>` | Send samples over HTTPS to a Towertail server. |
 | start (experimental) | `towertail-sampler start --endpoint <url> --token-file -` | Run push mode in the background and set a reboot entry. Use `stop` and `status` to manage it. |
 
@@ -37,7 +39,7 @@ Use `--no-disk`, `--no-net`, `--no-proc`, `--no-ports` and `--no-health` to skip
 
 The `once`, `stream` and `self-check` modes do not make network calls.
 
-Push mode does control messages from the server only with an opt-in flag. `--allow-control` lets the server kill a process. `--allow-disk-scan` lets the server start a disk scan, and the sampler then sends the scan result to the server. `start` takes the same flags.
+Push mode does control messages from the server only with an opt-in flag. `--allow-control` lets the server stop a process and its children. Agent detail (`agent_detail`) needs no flag: turn it off with `--no-agents`. `--allow-disk-scan` lets the server start a disk scan, and the sampler then sends the scan result to the server. `start` takes the same flags.
 
 Push mode and the `start` command are experimental. Their flags and the server protocol can change in a minor release. Do not use them in production.
 
@@ -69,6 +71,7 @@ The workflow publishes a GitHub Release with these assets:
 - `checksums.txt` (SHA-256 of the binaries).
 - `manifest.json` (`version`, `sha` and the SHA-256 of each binary, after signing).
 - `sample-v1.json` (the wire contract fixture).
+- `agent-detail-v1.json` (the fixture of the `agents` subcommand).
 - `scan-linux.ndjson`, `scan-darwin.ndjson`, `scan-windows.ndjson` (the scan contract fixtures).
 
 A tag with a suffix (for example `v1.2.3-rc.1`) makes a pre-release.
@@ -101,6 +104,8 @@ scripts/manifest.sh dist
 The JSON schema, the flags, and the bootstrap handshake are in [`docs/wire-format.md`](docs/wire-format.md). The Go types are in [`pkg/schema`](pkg/schema).
 
 Contract rule: [`testdata/sample-v1.json`](testdata/sample-v1.json) is the wire contract. A change to `pkg/schema` also updates the fixture. A breaking change bumps `SchemaVersion` and adds `testdata/sample-v<N>.json`.
+
+The `testdata/agent-detail-v1.json` fixture is the contract of the `agents` subcommand and of the `agent_detail` result.
 
 The `testdata/scan-<os>.ndjson` fixtures are the contract of the `scan` subcommand. Make them again with `go test ./internal/scan -run TestGoldenFixtures -update`.
 

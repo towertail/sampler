@@ -19,6 +19,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/towertail/sampler/internal/proctree"
 	"github.com/towertail/sampler/pkg/schema"
 )
 
@@ -382,17 +383,27 @@ func TestRingOverflowDropsOldest(t *testing.T) {
 	}
 }
 
-// pollKill sends one kill_process control message for pid.
-func pollKill(t *testing.T, pid int) string {
+// pollKillPayload sends one kill_process control message and waits for
+// the stop to end. It returns stderr.
+func pollKillPayload(t *testing.T, payload string, allow bool, st stopper) string {
 	t.Helper()
 	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		fmt.Fprintf(w, `{"id":"1","kind":"kill_process","payload":{"pid":%d}}`, pid)
+		fmt.Fprintf(w, `{"id":"1","kind":"kill_process","payload":%s}`, payload)
 	}))
 	defer srv.Close()
-	stderr := &bytes.Buffer{}
-	p := newPusher(Config{Endpoint: srv.URL, Token: "tok", Buffer: 1, AllowControl: true}, stderr)
+	stderr := &syncWriter{}
+	p := newPusher(Config{Endpoint: srv.URL, Token: "tok", Buffer: 1, AllowControl: allow}, stderr)
+	if st != nil {
+		p.stopper = st
+	}
 	p.pollControl(context.Background())
+	p.stops.Wait()
 	return stderr.String()
+}
+
+func pollKill(t *testing.T, pid int) string {
+	t.Helper()
+	return pollKillPayload(t, fmt.Sprintf(`{"pid":%d}`, pid), true, nil)
 }
 
 func TestControlKillProcessRefuses(t *testing.T) {
@@ -413,8 +424,9 @@ func TestControlKillProcessKillsChild(t *testing.T) {
 	}
 	done := make(chan error, 1)
 	go func() { done <- cmd.Wait() }()
-	if out := pollKill(t, cmd.Process.Pid); out != "" {
-		t.Fatalf("stderr = %q", out)
+	out := pollKill(t, cmd.Process.Pid)
+	if want := fmt.Sprintf("killed [%d]", cmd.Process.Pid); !strings.Contains(out, want) {
+		t.Fatalf("stderr = %q, want %q", out, want)
 	}
 	select {
 	case <-done:
@@ -422,6 +434,126 @@ func TestControlKillProcessKillsChild(t *testing.T) {
 		_ = cmd.Process.Kill()
 		t.Fatal("child still runs")
 	}
+}
+
+// fakeStopper records the requests.
+type fakeStopper struct {
+	mu   sync.Mutex
+	reqs []proctree.StopRequest
+	err  error
+}
+
+func (f *fakeStopper) Stop(_ context.Context, r proctree.StopRequest) (proctree.StopResult, error) {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	f.reqs = append(f.reqs, r)
+	return proctree.StopResult{}, f.err
+}
+
+func TestControlKillOffWithoutAllowControl(t *testing.T) {
+	f := &fakeStopper{}
+	out := pollKillPayload(t, `{"pid":42,"tree":true}`, false, f)
+	if !strings.Contains(out, "--allow-control is off") || len(f.reqs) != 0 {
+		t.Errorf("stderr = %q, requests = %v", out, f.reqs)
+	}
+}
+
+func TestControlKillPayloadToRequest(t *testing.T) {
+	ts := "2026-01-02T03:04:05.678Z"
+	ms, err := proctree.ParseStart(ts)
+	if err != nil {
+		t.Fatal(err)
+	}
+	tests := []struct {
+		name, payload string
+		want          proctree.StopRequest
+	}{
+		{"old", `{"pid":42}`, proctree.StopRequest{PID: 42}},
+		{"full", `{"pid":42,"start_ts":"` + ts + `","tree":true,"grace_s":2}`, proctree.StopRequest{PID: 42, StartMS: ms, Tree: true, Grace: 2 * time.Second}},
+		{"default grace", `{"pid":42,"start_ts":"` + ts + `"}`, proctree.StopRequest{PID: 42, StartMS: ms, Grace: defaultGrace}},
+		{"tree default grace", `{"pid":42,"tree":true}`, proctree.StopRequest{PID: 42, Tree: true, Grace: defaultGrace}},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			f := &fakeStopper{}
+			pollKillPayload(t, tt.payload, true, f)
+			if len(f.reqs) != 1 || f.reqs[0] != tt.want {
+				t.Errorf("requests = %+v, want %+v", f.reqs, tt.want)
+			}
+		})
+	}
+	f := &fakeStopper{}
+	if out := pollKillPayload(t, `{"pid":42,"start_ts":"nope"}`, true, f); !strings.Contains(out, "bad start_ts") || len(f.reqs) != 0 {
+		t.Errorf("stderr = %q, requests = %v", out, f.reqs)
+	}
+}
+
+func TestControlKillTree(t *testing.T) {
+	if runtime.GOOS == "windows" {
+		t.Skip("no bash")
+	}
+	cmd := exec.Command("bash", "-c", "sleep 60 & sleep 60 & wait")
+	if err := cmd.Start(); err != nil {
+		t.Skipf("cannot start bash: %v", err)
+	}
+	done := make(chan struct{})
+	go func() { _ = cmd.Wait(); close(done) }()
+	pid := int32(cmd.Process.Pid)
+	t.Cleanup(func() {
+		// End the children first, so that no sleep stays behind.
+		if tbl, err := proctree.Read(); err == nil {
+			for _, e := range tbl.Subtree(pid) {
+				if proc, err := os.FindProcess(int(e.PID)); err == nil {
+					_ = proc.Kill()
+				}
+			}
+		}
+	})
+
+	var root proctree.Entry
+	waitFor(t, "the children", func() bool {
+		tbl, err := proctree.Read()
+		if err != nil {
+			t.Fatal(err)
+		}
+		e, ok := tbl.Get(pid)
+		root = e
+		return ok && len(tbl.Subtree(pid)) == 3
+	})
+	starts := map[int32]int64{}
+	tbl, _ := proctree.Read()
+	for _, e := range tbl.Subtree(pid) {
+		starts[e.PID] = e.StartMS
+	}
+
+	payload := fmt.Sprintf(`{"pid":%d,"start_ts":%q,"tree":true,"grace_s":1}`, pid, proctree.FormatStart(root.StartMS))
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		fmt.Fprintf(w, `{"id":"1","kind":"kill_process","payload":%s}`, payload)
+	}))
+	defer srv.Close()
+	stderr := &syncWriter{}
+	p := newPusher(Config{Endpoint: srv.URL, Token: "tok", Buffer: 1, AllowControl: true}, stderr)
+
+	start := time.Now()
+	p.pollControl(context.Background())
+	if d := time.Since(start); d > 500*time.Millisecond {
+		t.Errorf("the poll took %s, it must not wait for the grace", d)
+	}
+	p.stops.Wait()
+	select {
+	case <-done:
+	case <-time.After(5 * time.Second):
+		t.Fatalf("the tree still runs; stderr = %q", stderr.String())
+	}
+	waitFor(t, "the children end", func() bool {
+		after, _ := proctree.Read()
+		for k, ms := range starts {
+			if e, ok := after.Get(k); ok && e.StartMS == ms {
+				return false
+			}
+		}
+		return true
+	})
 }
 
 func newBacklogPusher(t *testing.T, replies ...reply) (*pusher, *ingestServer) {

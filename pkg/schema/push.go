@@ -6,6 +6,8 @@ import "encoding/json"
 const (
 	ControlKindKillProcess = "kill_process"
 	ControlKindDiskScan    = "disk_scan"
+	// ControlKindAgentDetail asks for the detail of one AI agent.
+	ControlKindAgentDetail = "agent_detail"
 )
 
 // Values of the reason key of an IngestGone.
@@ -65,9 +67,24 @@ type ControlNextResponse struct {
 	Payload json.RawMessage `json:"payload"`
 }
 
-// KillProcessPayload is the payload of a kill_process message.
+// KillProcessPayload is the payload of a kill_process message. A payload
+// with only pid sends SIGKILL to that process. StartTS is the start time
+// of the process: the sampler refuses a pid that has a new start time.
+// Tree stops the children too. GraceS is the wait in seconds between
+// SIGTERM and SIGKILL.
 type KillProcessPayload struct {
-	PID int32 `json:"pid"`
+	PID     int32  `json:"pid"`
+	StartTS string `json:"start_ts,omitempty"`
+	Tree    bool   `json:"tree,omitempty"`
+	GraceS  int    `json:"grace_s,omitempty"`
+}
+
+// AgentDetailPayload is the payload of an agent_detail message. The
+// result is an AgentDetail, sent with PUT /v1/agents/{job}/detail.
+type AgentDetailPayload struct {
+	JobID   string `json:"job_id"`
+	PID     int32  `json:"pid"`
+	StartTS string `json:"start_ts"`
 }
 
 // DiskScanPayload is the payload of a disk_scan message. The sampler

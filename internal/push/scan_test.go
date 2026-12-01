@@ -219,7 +219,7 @@ func newScanPusher(t *testing.T, url string, allow bool, f *fakeScan) (*pusher, 
 		AllowControl: true, AllowDiskScan: allow,
 	}, stderr)
 	p.scans.start = f.start
-	p.scans.backoff = time.Millisecond
+	p.scans.results.backoff = time.Millisecond
 	return p, stderr
 }
 

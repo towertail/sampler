@@ -256,20 +256,23 @@ func (t *Attributor) Sample(ctx context.Context, tbl proctree.Table, use map[int
 }
 
 // Describe returns the full item of the agent that owns pid, with fresh
-// detail and no cache. It returns nil, nil when no agent owns pid.
-func (t *Attributor) Describe(ctx context.Context, tbl proctree.Table, pid int32, startMS int64, noCwd bool) (*schema.AgentItem, error) {
+// detail and no cache. The item is nil when no agent owns pid. The owner
+// map is the same as in Result, and is set also when the item is nil: a
+// process above an agent has owned descendants. use is the usage of the
+// processes that the caller read, or nil.
+func (t *Attributor) Describe(ctx context.Context, tbl proctree.Table, use map[int32]proctree.Usage, pid int32, startMS int64, noCwd bool) (*schema.AgentItem, map[int32]int32, error) {
 	if _, err := tbl.Check(pid, startMS); err != nil {
-		return nil, err
+		return nil, nil, err
 	}
-	s := t.scan(tbl, nil)
+	s := t.scan(tbl, use)
 	rp, ok := s.owner[pid]
 	if !ok {
-		return nil, nil
+		return nil, s.owner, nil
 	}
 	r := s.roots[rp]
 	t.detailNow(ctx, s, r)
 	item := t.item(s, r, noCwd)
-	return &item, nil
+	return &item, s.owner, nil
 }
 
 // Wait waits for the background Detail calls.
