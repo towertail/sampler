@@ -1,0 +1,17 @@
+{
+  "procs": [
+    {
+      "pid": 100,
+      "ppid": 1,
+      "name": "sh"
+    },
+    {
+      "pid": 900,
+      "ppid": 100,
+      "name": "claude",
+      "env": {
+        "XPC_SERVICE_NAME": "com.example.nightly"
+      }
+    }
+  ]
+}

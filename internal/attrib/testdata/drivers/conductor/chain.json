@@ -1,0 +1,23 @@
+{
+  "procs": [
+    {
+      "pid": 100,
+      "ppid": 1,
+      "name": "Conductor"
+    },
+    {
+      "pid": 110,
+      "ppid": 100,
+      "name": "zsh",
+      "tty": "ttys002"
+    },
+    {
+      "pid": 900,
+      "ppid": 110,
+      "name": "claude",
+      "env": {
+        "CONDUCTOR_WORKSPACE_NAME": "tokyo"
+      }
+    }
+  ]
+}

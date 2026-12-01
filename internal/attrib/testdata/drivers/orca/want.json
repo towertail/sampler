@@ -1,0 +1,25 @@
+[
+  {
+    "kind": "orca",
+    "pid": 42332,
+    "start_ts": "1970-01-01T11:45:32.001Z",
+    "primary": true,
+    "ctx": {
+      "orphaned": "false",
+      "tab_title": "Fix the build",
+      "terminal": "term_synthetic-1",
+      "version": "1.4.281",
+      "workspace": "repo-wt",
+      "worktree_id": "11111111-aaaa-bbbb-cccc-222222222222::repo-wt"
+    }
+  },
+  {
+    "kind": "shell",
+    "pid": 99570,
+    "start_ts": "1970-01-02T03:39:30.001Z",
+    "ctx": {
+      "shell": "bash",
+      "tty": "ttys019"
+    }
+  }
+]

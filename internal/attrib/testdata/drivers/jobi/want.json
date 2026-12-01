@@ -1,0 +1,33 @@
+[
+  {
+    "kind": "jobi",
+    "pid": 100,
+    "start_ts": "1970-01-01T00:01:40.001Z",
+    "primary": true,
+    "ctx": {
+      "task": "01JTASK",
+      "tool": "claude"
+    }
+  },
+  {
+    "kind": "tmux",
+    "pid": 100,
+    "start_ts": "1970-01-01T00:01:40.001Z",
+    "ctx": {
+      "pane": "%3",
+      "session": "work",
+      "socket": "/tmp/tmux-501/default",
+      "window": "2",
+      "window_name": "build"
+    }
+  },
+  {
+    "kind": "shell",
+    "pid": 110,
+    "start_ts": "1970-01-01T00:01:50.001Z",
+    "ctx": {
+      "shell": "zsh",
+      "tty": "ttys002"
+    }
+  }
+]

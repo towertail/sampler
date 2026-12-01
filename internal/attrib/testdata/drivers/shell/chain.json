@@ -1,0 +1,15 @@
+{
+  "procs": [
+    {
+      "pid": 100,
+      "ppid": 1,
+      "name": "zsh",
+      "tty": "ttys001"
+    },
+    {
+      "pid": 900,
+      "ppid": 100,
+      "name": "claude"
+    }
+  ]
+}

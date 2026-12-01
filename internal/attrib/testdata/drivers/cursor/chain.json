@@ -1,0 +1,29 @@
+{
+  "procs": [
+    {
+      "pid": 100,
+      "ppid": 1,
+      "name": "Cursor"
+    },
+    {
+      "pid": 110,
+      "ppid": 100,
+      "name": "Cursor Helper (Plu"
+    },
+    {
+      "pid": 120,
+      "ppid": 110,
+      "name": "zsh",
+      "tty": "ttys005"
+    },
+    {
+      "pid": 900,
+      "ppid": 120,
+      "name": "claude",
+      "env": {
+        "TERM_PROGRAM": "vscode",
+        "TERM_PROGRAM_VERSION": "1.99.0"
+      }
+    }
+  ]
+}

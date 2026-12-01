@@ -55,3 +55,6 @@ func (g *Generic) Session(p Proc, _ Env) Agent {
 }
 
 func (g *Generic) Detail(_ context.Context, a Agent) Agent { return a }
+
+// KindOf returns the kind of the agent that p runs.
+func (g *Generic) KindOf(p Proc) string { return g.kinds[normName(p.Name)] }

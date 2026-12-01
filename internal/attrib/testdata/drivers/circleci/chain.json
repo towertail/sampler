@@ -1,0 +1,25 @@
+{
+  "procs": [
+    {
+      "pid": 100,
+      "ppid": 1,
+      "name": "sh"
+    },
+    {
+      "pid": 110,
+      "ppid": 100,
+      "name": "bash"
+    },
+    {
+      "pid": 900,
+      "ppid": 110,
+      "name": "claude",
+      "env": {
+        "CIRCLECI": "true",
+        "CI": "true",
+        "CIRCLE_JOB": "build",
+        "CIRCLE_BUILD_URL": "https://circleci.com/gh/acme/app/5"
+      }
+    }
+  ]
+}

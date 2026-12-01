@@ -1,0 +1,18 @@
+[
+  {
+    "kind": "github",
+    "pid": 110,
+    "start_ts": "1970-01-01T00:01:50.001Z",
+    "primary": true,
+    "ctx": {
+      "attempt": "1",
+      "job": "test",
+      "repo": "acme/app",
+      "run_id": "4242",
+      "runner": "hosted-1",
+      "server": "https://github.com",
+      "url": "https://github.com/acme/app/actions/runs/4242",
+      "workflow": "CI"
+    }
+  }
+]

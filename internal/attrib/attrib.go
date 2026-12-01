@@ -157,7 +157,9 @@ type Attributor struct {
 	keys       []string
 	agentKeys  [][]string
 	driverKeys [][]string
-	argNames   map[string]struct{}
+	// driverEnv is true when a driver profile reads env keys.
+	driverEnv bool
+	argNames  map[string]struct{}
 
 	mu    sync.Mutex
 	cache map[procKey]*entry
@@ -203,6 +205,7 @@ func NewAttributor(agents []AgentProfile, drivers []DriverProfile, o Options) *A
 	for _, d := range drivers {
 		keys := d.EnvKeys()
 		t.driverKeys = append(t.driverKeys, keys)
+		t.driverEnv = t.driverEnv || len(keys) > 0
 		t.keys = append(t.keys, keys...)
 		t.addHints(d)
 	}

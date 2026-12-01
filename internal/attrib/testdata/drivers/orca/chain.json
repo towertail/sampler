@@ -1,0 +1,34 @@
+{
+  "procs": [
+    {
+      "pid": 42332,
+      "ppid": 1,
+      "name": "Orca Agents"
+    },
+    {
+      "pid": 99568,
+      "ppid": 42332,
+      "name": "login"
+    },
+    {
+      "pid": 99570,
+      "ppid": 99568,
+      "name": "bash",
+      "tty": "ttys019"
+    },
+    {
+      "pid": 900,
+      "ppid": 99570,
+      "name": "claude",
+      "env": {
+        "ORCA_TERMINAL_HANDLE": "term_synthetic-1",
+        "ORCA_WORKTREE_ID": "11111111-aaaa-bbbb-cccc-222222222222::/home/dev/repo-wt",
+        "ORCA_APP_VERSION": "1.4.281",
+        "TERM_PROGRAM": "Orca"
+      }
+    }
+  ],
+  "runs": {
+    "orca terminal list --json": "@terminals.json"
+  }
+}

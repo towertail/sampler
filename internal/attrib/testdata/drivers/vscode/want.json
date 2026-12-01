@@ -1,0 +1,21 @@
+[
+  {
+    "kind": "vscode",
+    "pid": 110,
+    "start_ts": "1970-01-01T00:01:50.001Z",
+    "primary": true,
+    "ctx": {
+      "app": "VS Code",
+      "version": "1.99.0"
+    }
+  },
+  {
+    "kind": "shell",
+    "pid": 120,
+    "start_ts": "1970-01-01T00:02:00.001Z",
+    "ctx": {
+      "shell": "bash",
+      "tty": "ttys005"
+    }
+  }
+]

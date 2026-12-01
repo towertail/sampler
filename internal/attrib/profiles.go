@@ -6,6 +6,8 @@ import "io/fs"
 type Sys struct {
 	// Home is rooted at the home folder of the sampler user.
 	Home fs.FS
+	// Root is rooted at the file system root, for proc/<pid>/cgroup.
+	Root fs.FS
 	Run  Runner
 }
 
@@ -18,7 +20,21 @@ func DefaultProfiles(sys Sys) ([]AgentProfile, []DriverProfile) {
 		NewGemini(sys.Home),
 		NewGeneric(nil),
 	}
-	drivers := []DriverProfile{NewShell(), NewDetached()}
+	drivers := []DriverProfile{
+		NewCI(),
+		NewOrca(sys.Run),
+		NewConductor(),
+		NewTrebi(),
+		NewJobi(),
+		NewIDE(),
+		NewSSH(),
+		NewService(sys.Root),
+		NewTmux(sys.Run),
+		NewScheduler(),
+		NewShell(),
+		NewTerminalApp(),
+		NewDetached(),
+	}
 	return agents, drivers
 }
 

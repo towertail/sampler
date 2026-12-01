@@ -1,0 +1,40 @@
+{
+  "procs": [
+    {
+      "pid": 100,
+      "ppid": 1,
+      "name": "sshd-session"
+    },
+    {
+      "pid": 110,
+      "ppid": 100,
+      "name": "zsh",
+      "tty": "pts/0"
+    },
+    {
+      "pid": 120,
+      "ppid": 110,
+      "name": "tmux"
+    },
+    {
+      "pid": 130,
+      "ppid": 120,
+      "name": "zsh",
+      "tty": "pts/1"
+    },
+    {
+      "pid": 900,
+      "ppid": 130,
+      "name": "claude",
+      "env": {
+        "SSH_CONNECTION": "100.101.4.22 52144 10.0.0.2 22",
+        "SSH_TTY": "/dev/pts/0",
+        "TMUX": "/tmp/tmux-501/default,120,0",
+        "TMUX_PANE": "%3"
+      }
+    }
+  ],
+  "runs": {
+    "tmux -S /tmp/tmux-501/default display -p -t %3 #{session_name}\t#{window_index}\t#{window_name}": "work\t2\tbuild\n"
+  }
+}

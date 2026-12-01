@@ -1,0 +1,22 @@
+{
+  "procs": [
+    {
+      "pid": 100,
+      "ppid": 1,
+      "name": "node"
+    },
+    {
+      "pid": 110,
+      "ppid": 100,
+      "name": "sh"
+    },
+    {
+      "pid": 900,
+      "ppid": 110,
+      "name": "claude"
+    }
+  ],
+  "cgroup": {
+    "110": "0::/user.slice/user-501.slice/user@501.service/app.slice/agent-run.service\n"
+  }
+}

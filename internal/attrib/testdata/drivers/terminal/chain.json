@@ -1,0 +1,24 @@
+{
+  "procs": [
+    {
+      "pid": 100,
+      "ppid": 1,
+      "name": "ghostty"
+    },
+    {
+      "pid": 110,
+      "ppid": 100,
+      "name": "zsh",
+      "tty": "ttys001"
+    },
+    {
+      "pid": 900,
+      "ppid": 110,
+      "name": "claude",
+      "env": {
+        "TERM_PROGRAM": "ghostty",
+        "TERM_PROGRAM_VERSION": "1.1.0"
+      }
+    }
+  ]
+}

@@ -1,0 +1,25 @@
+{
+  "procs": [
+    {
+      "pid": 100,
+      "ppid": 1,
+      "name": "buildkite-agent"
+    },
+    {
+      "pid": 110,
+      "ppid": 100,
+      "name": "bash"
+    },
+    {
+      "pid": 900,
+      "ppid": 110,
+      "name": "claude",
+      "env": {
+        "BUILDKITE": "true",
+        "CI": "true",
+        "BUILDKITE_LABEL": ":hammer: test",
+        "BUILDKITE_BUILD_URL": "https://buildkite.com/acme/app/builds/9"
+      }
+    }
+  ]
+}

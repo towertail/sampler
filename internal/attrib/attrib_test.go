@@ -690,3 +690,81 @@ func benchTable() ([]proctree.Entry, map[int32]proctree.Usage) {
 	}
 	return es, use
 }
+
+// kindNamed matches one process name and gives one kind.
+func newKindAgent(kind, name string) *kindNamed { return &kindNamed{name: name, kind: kind} }
+
+type kindNamed struct {
+	fakeAgent
+	name, kind string
+}
+
+func (k *kindNamed) Kind() string      { return k.kind }
+func (k *kindNamed) Match(p Proc) bool { return p.Name == k.name }
+
+func TestSameKindChildIsNotSubAgent(t *testing.T) {
+	tbl := table(
+		ent(1, 0, "launchd"),
+		ent(100, 1, "claude"),
+		ent(110, 100, "claude"),
+		ent(120, 110, "node"),
+	)
+	use := usage(map[int32]float64{100: 1, 110: 4, 120: 20})
+	res := sample(newEngine(&fakeAgent{}, nil, Options{}), tbl, use)
+	if res.List.Total != 1 || len(res.List.Items) != 1 {
+		t.Fatalf("total = %d, items = %d, want 1, 1", res.List.Total, len(res.List.Items))
+	}
+	it := res.List.Items[0]
+	if it.PID != 100 || it.ParentPID != 0 || it.Procs != 3 || it.CPUPct != 25 {
+		t.Errorf("item = %+v", it)
+	}
+	if res.Owner[110] != 100 || res.Owner[120] != 100 {
+		t.Errorf("owner = %v", res.Owner)
+	}
+}
+
+func TestSubAgentAfterShellOrOtherKind(t *testing.T) {
+	cases := map[string]struct {
+		mid  string
+		kind string
+	}{
+		"shell between": {"bash", "claude"},
+		"other kind":    {"", "codex"},
+	}
+	for name, c := range cases {
+		es := []proctree.Entry{ent(1, 0, "launchd"), ent(100, 1, "claude")}
+		parent := int32(100)
+		if c.mid != "" {
+			es = append(es, ent(110, 100, c.mid))
+			parent = 110
+		}
+		es = append(es, ent(200, parent, c.kind))
+		agents := []AgentProfile{newKindAgent("claude", "claude"), newKindAgent("codex", "codex")}
+		eng := NewAttributor(agents, nil, Options{UID: testUID})
+		res := eng.Sample(context.Background(), table(es...), usage(map[int32]float64{100: 10, 200: 10}), false)
+		if len(res.List.Items) != 2 {
+			t.Errorf("%s: got %d items, want 2", name, len(res.List.Items))
+			continue
+		}
+		for _, it := range res.List.Items {
+			if it.PID == 200 && it.ParentPID != 100 {
+				t.Errorf("%s: parent_pid = %d, want 100", name, it.ParentPID)
+			}
+		}
+	}
+}
+
+func TestSameKindGenericNames(t *testing.T) {
+	// Two generic kinds share one profile. Different kinds stay apart.
+	g := NewGeneric(map[string]string{"aider": "aider", "amp": "amp"})
+	tbl := table(ent(1, 0, "launchd"), ent(100, 1, "aider"), ent(110, 100, "amp"), ent(120, 100, "aider"))
+	eng := NewAttributor([]AgentProfile{g}, nil, Options{UID: testUID})
+	res := eng.Sample(context.Background(), tbl, usage(map[int32]float64{100: 10, 110: 10, 120: 10}), false)
+	got := map[int32]int32{}
+	for _, it := range res.List.Items {
+		got[it.PID] = it.ParentPID
+	}
+	if len(got) != 2 || got[110] != 100 {
+		t.Errorf("items = %v, want 100 and the amp sub-agent 110", got)
+	}
+}

@@ -1,0 +1,13 @@
+[
+  {
+    "kind": "trebi",
+    "pid": 100,
+    "start_ts": "1970-01-01T00:01:40.001Z",
+    "primary": true,
+    "ctx": {
+      "agent": "helper",
+      "run": "run-1",
+      "workspace": "ws-1"
+    }
+  }
+]

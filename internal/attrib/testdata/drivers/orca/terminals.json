@@ -1,0 +1,24 @@
+{
+  "id": "synthetic",
+  "ok": true,
+  "result": {
+    "terminals": [
+      {
+        "handle": "term_synthetic-1",
+        "title": "Fix the build",
+        "worktreePath": "/home/dev/repo-wt",
+        "orphaned": false,
+        "preview": "ignored text"
+      },
+      {
+        "handle": "term_synthetic-2",
+        "title": "Other tab",
+        "worktreePath": "/home/dev/other",
+        "orphaned": true,
+        "preview": "ignored text"
+      }
+    ],
+    "totalCount": 2,
+    "truncated": false
+  }
+}

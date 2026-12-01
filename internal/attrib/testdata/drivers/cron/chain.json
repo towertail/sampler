@@ -1,0 +1,19 @@
+{
+  "procs": [
+    {
+      "pid": 100,
+      "ppid": 1,
+      "name": "cron"
+    },
+    {
+      "pid": 110,
+      "ppid": 100,
+      "name": "sh"
+    },
+    {
+      "pid": 900,
+      "ppid": 110,
+      "name": "claude"
+    }
+  ]
+}

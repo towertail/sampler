@@ -1,0 +1,15 @@
+[
+  {
+    "kind": "gitlab",
+    "pid": 100,
+    "start_ts": "1970-01-01T00:01:40.001Z",
+    "primary": true,
+    "ctx": {
+      "job": "test",
+      "job_id": "88",
+      "pipeline_id": "77",
+      "project": "acme/app",
+      "url": "https://gitlab.example.com/acme/app/-/jobs/88"
+    }
+  }
+]

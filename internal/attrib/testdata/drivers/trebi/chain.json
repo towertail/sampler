@@ -1,0 +1,24 @@
+{
+  "procs": [
+    {
+      "pid": 100,
+      "ppid": 1,
+      "name": "trebi"
+    },
+    {
+      "pid": 110,
+      "ppid": 100,
+      "name": "sh"
+    },
+    {
+      "pid": 900,
+      "ppid": 110,
+      "name": "claude",
+      "env": {
+        "TREBI_RUN_ID": "run-1",
+        "TREBI_WORKSPACE": "ws-1",
+        "TREBI_AGENT": "helper"
+      }
+    }
+  ]
+}

@@ -1,0 +1,28 @@
+{
+  "procs": [
+    {
+      "pid": 100,
+      "ppid": 1,
+      "name": "gitlab-runner"
+    },
+    {
+      "pid": 110,
+      "ppid": 100,
+      "name": "sh"
+    },
+    {
+      "pid": 900,
+      "ppid": 110,
+      "name": "claude",
+      "env": {
+        "GITLAB_CI": "true",
+        "CI": "true",
+        "CI_PROJECT_PATH": "acme/app",
+        "CI_PIPELINE_ID": "77",
+        "CI_JOB_ID": "88",
+        "CI_JOB_NAME": "test",
+        "CI_JOB_URL": "https://gitlab.example.com/acme/app/-/jobs/88"
+      }
+    }
+  ]
+}

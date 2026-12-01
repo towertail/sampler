@@ -1,0 +1,25 @@
+{
+  "procs": [
+    {
+      "pid": 120,
+      "ppid": 1,
+      "name": "bash"
+    },
+    {
+      "pid": 900,
+      "ppid": 120,
+      "name": "claude",
+      "env": {
+        "GITHUB_ACTIONS": "true",
+        "GITHUB_REPOSITORY": "acme/app",
+        "GITHUB_WORKFLOW": "CI",
+        "GITHUB_JOB": "test",
+        "GITHUB_RUN_ID": "4242",
+        "GITHUB_RUN_ATTEMPT": "1",
+        "RUNNER_NAME": "hosted-1",
+        "GITHUB_SERVER_URL": "https://github.com",
+        "CI": "true"
+      }
+    }
+  ]
+}

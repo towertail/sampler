@@ -1,6 +1,7 @@
 package attrib
 
 import (
+	"maps"
 	"slices"
 
 	"github.com/towertail/sampler/internal/proctree"
@@ -38,6 +39,20 @@ type stack struct {
 	profs   []DriverProfile
 	ranks   []int
 	primary int
+}
+
+// sortByRank orders the layers by rank, lowest first.
+func (st *stack) sortByRank() {
+	idx := make([]int, len(st.layers))
+	for i := range idx {
+		idx[i] = i
+	}
+	slices.SortStableFunc(idx, func(a, b int) int { return st.ranks[a] - st.ranks[b] })
+	var out stack
+	for _, i := range idx {
+		out.add(st.layers[i], st.uids[i], st.profs[i], st.ranks[i])
+	}
+	*st = out
 }
 
 func (st *stack) add(l Layer, uid int32, d DriverProfile, rank int) {
@@ -81,17 +96,36 @@ func (t *Attributor) scan(tbl proctree.Table, use map[int32]proctree.Usage) *sca
 }
 
 func (t *Attributor) findRoots(s *scanned) {
+	cand := map[int32]*root{}
+	var order []*root
 	for _, e := range s.tbl.All() {
 		p := t.proc(e)
 		for i, ap := range t.agents {
 			if ap.Match(p) {
 				r := &root{e: e, proc: p, prof: ap, pi: i, top: e.PID}
-				s.roots[e.PID] = r
-				s.order = append(s.order, r)
+				cand[e.PID] = r
+				order = append(order, r)
 				break
 			}
 		}
 	}
+	// A process whose parent is an agent of the same kind is part of the
+	// parent session, for example the native binary of a node wrapper.
+	for _, r := range order {
+		if par, ok := cand[r.e.PPID]; ok && r.e.PPID != r.e.PID && kindOf(par) == kindOf(r) {
+			continue
+		}
+		s.roots[r.e.PID] = r
+		s.order = append(s.order, r)
+	}
+}
+
+// kindOf returns the agent kind of a root before Session runs.
+func kindOf(r *root) string {
+	if k, ok := r.prof.(interface{ KindOf(Proc) string }); ok {
+		return k.KindOf(r.proc)
+	}
+	return r.prof.Kind()
 }
 
 // proc returns the view of e. The args func is set only for hinted names.
@@ -208,24 +242,36 @@ func (t *Attributor) cwdFunc(pid int32) func() string {
 }
 
 // findStack walks from the parent of r up to pid 1. Each driver profile
-// claims at most one layer, the first match from the inside out.
+// claims at most one layer, the first match from the inside out. A profile
+// sees the env as the agent has it, with the missing keys filled from the
+// ancestors up to this one. A marker such as ORCA_TERMINAL_HANDLE is set
+// on the shell and the agent, not on the app that owns the terminal. The
+// env of a system shell is not readable on macOS.
 func (t *Attributor) findStack(s *scanned, r *root) stack {
 	anc := s.tbl.Ancestors(r.e.PID)
 	claimed := make([]bool, len(t.drivers))
 	left := len(t.drivers)
+	var path Env
+	if t.driverEnv {
+		path = t.envOf(s, r.e)
+	}
 	var st stack // inner to outer while we walk
 	for _, ae := range anc {
 		if left == 0 {
 			break
 		}
+		if t.driverEnv {
+			path = overlay(path, t.envOf(s, ae))
+		}
 		p := t.proc(ae)
+		var hits stack
 		for i, d := range t.drivers {
 			if claimed[i] {
 				continue
 			}
 			var env Env
 			if keys := t.driverKeys[i]; len(keys) > 0 {
-				env = t.envOf(s, ae).only(keys)
+				env = path.only(keys)
 			}
 			l, ok := d.Match(p, env)
 			if !ok {
@@ -237,7 +283,12 @@ func (t *Attributor) findStack(s *scanned, r *root) stack {
 				l.Kind = d.Kind()
 			}
 			l.PID, l.StartMS = ae.PID, ae.StartMS
-			st.add(l, ae.UID, d, d.Rank())
+			hits.add(l, ae.UID, d, d.Rank())
+		}
+		// On one process, the higher rank is the outer layer.
+		hits.sortByRank()
+		for i := range hits.layers {
+			st.add(hits.layers[i], hits.uids[i], hits.profs[i], hits.ranks[i])
 		}
 	}
 	st = dropRankZero(st)
@@ -262,6 +313,23 @@ func (t *Attributor) findStack(s *scanned, r *root) stack {
 		st.primary = len(st.layers) - 1 - best
 	}
 	return st
+}
+
+// overlay returns base with the keys of extra that base lacks. It never
+// changes its arguments.
+func overlay(base, extra Env) Env {
+	out := base
+	for k, v := range extra {
+		if _, ok := base[k]; ok {
+			continue
+		}
+		if len(out) == len(base) {
+			out = make(Env, len(base)+len(extra))
+			maps.Copy(out, base)
+		}
+		out[k] = v
+	}
+	return out
 }
 
 // dropRankZero removes the rank 0 layers when a layer with rank > 0 exists.
