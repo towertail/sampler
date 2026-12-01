@@ -69,6 +69,7 @@ func startFlags() []cli.Flag {
 		&cli.BoolFlag{Name: "allow-disk-scan", Usage: "allow server-issued disk scans (disk_scan)"},
 		&cli.BoolFlag{Name: "insecure", Usage: "accept self-signed TLS certs"},
 		&cli.BoolFlag{Name: "no-proc-cwd", Usage: "do not send the working folder and repo of processes"},
+		&cli.BoolFlag{Name: "no-agents", Usage: "do not attribute processes to AI sessions"},
 		&cli.StringFlag{Name: "boot", Usage: "reboot entry: auto, linger, launchagent, cron or none (default: the saved one, else auto)"},
 		&cli.BoolFlag{Name: "foreground", Usage: "run in this process and not in the background"},
 		homeFlag(),
@@ -110,8 +111,14 @@ func loadStartConfig(ctx context.Context, c *cli.Command, h daemon.Home) (daemon
 		if savedErr != nil {
 			return saved, "", savedErr
 		}
-		if tokErr == nil && c.IsSet("no-proc-cwd") && saved.NoProcCwd != c.Bool("no-proc-cwd") {
-			saved.NoProcCwd = c.Bool("no-proc-cwd")
+		changed := false
+		if c.IsSet("no-proc-cwd") && saved.NoProcCwd != c.Bool("no-proc-cwd") {
+			saved.NoProcCwd, changed = c.Bool("no-proc-cwd"), true
+		}
+		if c.IsSet("no-agents") && saved.NoAgents != c.Bool("no-agents") {
+			saved.NoAgents, changed = c.Bool("no-agents"), true
+		}
+		if tokErr == nil && changed {
 			if err := h.SaveConfig(saved); err != nil {
 				return saved, "", err
 			}
@@ -128,12 +135,16 @@ func loadStartConfig(ctx context.Context, c *cli.Command, h daemon.Home) (daemon
 	if savedErr == nil {
 		cfg.Boot = saved.Boot
 		cfg.NoProcCwd = saved.NoProcCwd
+		cfg.NoAgents = saved.NoAgents
 		if cfg.Endpoint == "" {
 			cfg.Endpoint = saved.Endpoint
 		}
 	}
 	if c.IsSet("no-proc-cwd") {
 		cfg.NoProcCwd = c.Bool("no-proc-cwd")
+	}
+	if c.IsSet("no-agents") {
+		cfg.NoAgents = c.Bool("no-agents")
 	}
 	if cfg.Endpoint == "" {
 		return cfg, "", &exitError{code: 2, msg: "--endpoint required"}
@@ -295,9 +306,14 @@ func runForeground(ctx context.Context, c *cli.Command, h daemon.Home, b bootMan
 	}
 	opts := backgroundOptions(cfg)
 	pc := &portCache{}
+	var ag *agentState
+	if !opts.noAgents {
+		ag = newAgentState(true, false)
+		defer ag.close()
+	}
 	sw := newProcCwdSwitch(opts.noProcCwd, h.SetNoProcCwd, log)
 	pcfg.OnProcCwd = sw.Apply
-	err = runPush(ctx, pcfg, sw.sampleFn(opts, pc), h, b, log)
+	err = runPush(ctx, pcfg, sw.sampleFn(opts, pc, ag), h, b, log)
 	fmt.Fprintln(log, "stop")
 	return err
 }
@@ -310,6 +326,7 @@ func backgroundOptions(cfg daemon.StartConfig) options {
 		portsInterval: collect.DefaultPortsInterval,
 		portsMax:      collect.DefaultPortsMaxConn,
 		noProcCwd:     cfg.NoProcCwd,
+		noAgents:      cfg.NoAgents,
 	}
 }
 

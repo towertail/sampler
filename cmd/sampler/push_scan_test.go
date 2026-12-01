@@ -15,6 +15,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/towertail/sampler/internal/daemon"
 	"github.com/towertail/sampler/internal/push"
 	"github.com/towertail/sampler/pkg/schema"
 )
@@ -27,7 +28,14 @@ func TestMain(m *testing.M) {
 	if os.Getenv(asSampler) == "1" {
 		os.Exit(run(os.Args[1:], os.Stdout, os.Stderr))
 	}
-	os.Exit(m.Run())
+	home, err := os.MkdirTemp("", "agents-cache-")
+	if err != nil {
+		panic(err)
+	}
+	agentsCacheHome = func() daemon.Home { return daemon.NewHome(home) }
+	code := m.Run()
+	os.RemoveAll(home)
+	os.Exit(code)
 }
 
 // TestPushRunsRealScan runs push mode against a fake server. The

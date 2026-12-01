@@ -41,10 +41,10 @@ func (s *procCwdSwitch) Apply(send bool) {
 
 // sampleFn returns the sample function of the push loop. Each sample uses
 // the current value of the switch.
-func (s *procCwdSwitch) sampleFn(opts options, pc *portCache) push.SampleFn {
+func (s *procCwdSwitch) sampleFn(opts options, pc *portCache, ag *agentState) push.SampleFn {
 	return func() schema.Sample {
 		o := opts
 		o.noProcCwd = s.off.Load()
-		return buildSample(&o, collect.SampleWindow, pc)
+		return buildSample(&o, collect.SampleWindow, pc, ag)
 	}
 }

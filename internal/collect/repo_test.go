@@ -102,3 +102,17 @@ func TestRepoFinderBudget(t *testing.T) {
 		t.Errorf("stat calls = %d, want fewer than %d", len(s.calls), 2*len(dirs))
 	}
 }
+
+func TestRepoRoots(t *testing.T) {
+	dir := t.TempDir()
+	if err := os.Mkdir(filepath.Join(dir, ".git"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	sub := filepath.Join(dir, "a")
+	if err := os.Mkdir(sub, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if got := RepoRoots([]string{sub})[sub]; got != dir {
+		t.Errorf("root = %q, want %q", got, dir)
+	}
+}

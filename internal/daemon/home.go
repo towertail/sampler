@@ -4,8 +4,10 @@
 package daemon
 
 import (
+	"bytes"
 	"encoding/json"
 	"errors"
+	"io"
 	"os"
 	"path/filepath"
 	"strconv"
@@ -47,6 +49,22 @@ func (h Home) ConfigPath() string { return filepath.Join(h.Dir, "sampler.json") 
 func (h Home) TokenPath() string  { return filepath.Join(h.Dir, "sampler.token") }
 func (h Home) StatePath() string  { return filepath.Join(h.Dir, "sampler.state.json") }
 
+// AgentsCachePath is the file of the one-shot AI session cache.
+func (h Home) AgentsCachePath() string { return filepath.Join(h.Dir, "agents-cache.json") }
+
+// LoadAgentsCache opens the AI session cache. It returns os.ErrNotExist
+// when no cache was saved.
+func (h Home) LoadAgentsCache() (io.ReadCloser, error) { return os.Open(h.AgentsCachePath()) }
+
+// SaveAgentsCache replaces the AI session cache with what write writes.
+func (h Home) SaveAgentsCache(write func(io.Writer) error) error {
+	var buf bytes.Buffer
+	if err := write(&buf); err != nil {
+		return err
+	}
+	return h.write(h.AgentsCachePath(), buf.Bytes())
+}
+
 // StartConfig is the saved config of `start`. It holds no token.
 type StartConfig struct {
 	Endpoint      string        `json:"endpoint"`
@@ -59,6 +77,9 @@ type StartConfig struct {
 	// NoProcCwd stops the working folder and repo of processes. An old
 	// file without the key sends the folders.
 	NoProcCwd bool `json:"no_proc_cwd,omitempty"`
+	// NoAgents stops the AI session block. An old file without the key
+	// sends the agents.
+	NoAgents bool `json:"no_agents,omitempty"`
 }
 
 func (h Home) SaveConfig(c StartConfig) error {

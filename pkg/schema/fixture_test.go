@@ -18,7 +18,12 @@ const fixturePath = "../../testdata/sample-v1.json"
 
 // fixtureOmits lists keys the fixture leaves out on purpose.
 // procs.skipped is omitted when false, and true means items is empty.
-var fixtureOmits = map[string]bool{"procs.skipped": true}
+// An idle row has a short session: no version and no model.
+var fixtureOmits = map[string]bool{
+	"procs.skipped":                       true,
+	"agents.idle.items[].session.version": true,
+	"agents.idle.items[].session.model":   true,
+}
 
 func TestFixtureV1(t *testing.T) {
 	raw, err := os.ReadFile(fixturePath)

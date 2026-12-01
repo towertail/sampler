@@ -1,6 +1,7 @@
 package collect
 
 import (
+	"errors"
 	"os"
 	"sort"
 	"strings"
@@ -8,6 +9,7 @@ import (
 
 	"github.com/shirou/gopsutil/v4/cpu"
 	"github.com/shirou/gopsutil/v4/process"
+	"github.com/towertail/sampler/internal/proctree"
 	"github.com/towertail/sampler/pkg/schema"
 )
 
@@ -67,22 +69,50 @@ func (p gopsProc) PID() int32 { return p.Pid }
 // what ranks the rows. The detail fields come after the cut, for the kept
 // rows only. On macOS, non-root processes outside the user's own only
 // return partial info via sysctl kinfo_proc.
-func Proc(o ProcOptions) (schema.ProcList, []string) {
-	return procScan{
-		opts: o,
-		list: func() ([]procInfo, error) {
-			ps, err := process.Processes()
-			out := make([]procInfo, len(ps))
-			for i, p := range ps {
-				out[i] = gopsProc{p}
+//
+// The map has the usage of each visible process before the top-N cut. It
+// is nil when the scan is skipped or fails.
+func Proc(o ProcOptions) (schema.ProcList, map[int32]proctree.Usage, []string) {
+	return newProcScan(o, func() ([]procInfo, error) {
+		ps, err := process.Processes()
+		out := make([]procInfo, len(ps))
+		for i, p := range ps {
+			out[i] = gopsProc{p}
+		}
+		return out, err
+	}).run()
+}
+
+// ProcPIDs scans only the processes in pids, with no top-N cut. It gives
+// one error line when no pid is left.
+func ProcPIDs(o ProcOptions, pids []int32) (schema.ProcList, []string) {
+	o.TopN = 0
+	scan := newProcScan(o, func() ([]procInfo, error) {
+		var out []procInfo
+		for _, pid := range pids {
+			if p, err := process.NewProcess(pid); err == nil {
+				out = append(out, gopsProc{p})
 			}
-			return out, err
-		},
+		}
+		if len(out) == 0 {
+			return nil, errors.New("no process is left")
+		}
+		return out, nil
+	})
+	scan.selfPID = -1 // the caller asked for these pids, so none is hidden
+	list, _, errs := scan.run()
+	return list, errs
+}
+
+func newProcScan(o ProcOptions, list func() ([]procInfo, error)) procScan {
+	return procScan{
+		opts:    o,
+		list:    list,
 		now:     time.Now,
 		sleep:   time.Sleep,
 		repos:   newRepoFinder(repoBudget),
 		selfPID: int32(os.Getpid()),
-	}.run()
+	}
 }
 
 type procScan struct {
@@ -103,7 +133,7 @@ type procSnap struct {
 	hasIO bool
 }
 
-func (s procScan) run() (schema.ProcList, []string) {
+func (s procScan) run() (schema.ProcList, map[int32]proctree.Usage, []string) {
 	var errs []string
 	list := schema.ProcList{
 		Root: isElevated(),
@@ -114,13 +144,13 @@ func (s procScan) run() (schema.ProcList, []string) {
 	if err != nil {
 		errs = append(errs, "process.Processes: "+err.Error())
 		list.Items = []schema.ProcSample{}
-		return list, errs
+		return list, nil, errs
 	}
 	list.Total = len(procs)
 	if s.opts.ScanMax > 0 && list.Total > s.opts.ScanMax {
 		list.Skipped = true
 		list.Items = []schema.ProcSample{}
-		return list, errs
+		return list, nil, errs
 	}
 
 	// First pass: snapshot CPU times and I/O counters. The sampler hides
@@ -199,6 +229,10 @@ func (s procScan) run() (schema.ProcList, []string) {
 		byPID[item.PID] = f.p
 	}
 	list.Visible = len(items)
+	use := make(map[int32]proctree.Usage, len(items))
+	for _, it := range items {
+		use[it.PID] = proctree.Usage{Name: it.Name, CPUPct: it.CPUPct, RSS: it.RSS}
+	}
 
 	if s.opts.TopN > 0 && len(items) > s.opts.TopN {
 		items = unionTopN(items, s.opts.TopN, DefaultProcTopIO)
@@ -259,7 +293,7 @@ func (s procScan) run() (schema.ProcList, []string) {
 	})
 
 	list.Items = items
-	return list, errs
+	return list, use, errs
 }
 
 // unionTopN returns the union of the top n by CPU%, the top n by RSS and

@@ -111,6 +111,31 @@ func TestRunOnce(t *testing.T) {
 			if _, ok := m["procs"]; ok {
 				t.Error("procs should be omitted")
 			}
+			if _, ok := m["agents"]; ok {
+				t.Error("agents should be omitted")
+			}
+		}},
+		{"agents", []string{"--once", "--no-ports"}, func(t *testing.T, m map[string]any) {
+			a, ok := m["agents"].(map[string]any)
+			if !ok {
+				t.Fatalf("expected agents object, got: %v", m["agents"])
+			}
+			idle, _ := a["idle"].(map[string]any)
+			if a["total"] != a["active"].(float64)+idle["count"].(float64) {
+				t.Errorf("total %v != active %v + idle %v", a["total"], a["active"], idle["count"])
+			}
+		}},
+		{"no-agents", []string{"--once", "--no-ports", "--no-agents"}, func(t *testing.T, m map[string]any) {
+			if _, ok := m["agents"]; ok {
+				t.Error("agents should be omitted")
+			}
+			procs, _ := m["procs"].(map[string]any)
+			items, _ := procs["items"].([]any)
+			for _, it := range items {
+				if _, ok := it.(map[string]any)["agent_pid"]; ok {
+					t.Error("agent_pid should be omitted")
+				}
+			}
 		}},
 	}
 	for _, tt := range tests {
@@ -145,6 +170,16 @@ func TestRunOnceNoProcCwdOmitsFolders(t *testing.T) {
 			}
 			if it.Repo != "" {
 				withRepo++
+			}
+		}
+		if s.Agents != nil {
+			for _, it := range s.Agents.Items {
+				if it.Cwd != "" {
+					withCwd++
+				}
+				if it.Repo != "" {
+					withRepo++
+				}
 			}
 		}
 		return withCwd, withRepo
@@ -202,7 +237,7 @@ func TestResolveTokenStdin(t *testing.T) {
 func TestBuildSampleOverlapsWindows(t *testing.T) {
 	opts := &options{noPorts: true, noNet: true, noHealth: true, topN: 5}
 	start := time.Now()
-	s := buildSample(opts, 600*time.Millisecond, nil)
+	s := buildSample(opts, 600*time.Millisecond, nil, nil)
 	elapsed := time.Since(start)
 	for _, e := range s.Errors {
 		if strings.HasPrefix(e, "disk.IOCounters") {
@@ -216,7 +251,7 @@ func TestBuildSampleOverlapsWindows(t *testing.T) {
 }
 
 func TestBackgroundOptionsDefaults(t *testing.T) {
-	o := backgroundOptions(daemon.StartConfig{NoProcCwd: true})
+	o := backgroundOptions(daemon.StartConfig{NoProcCwd: true, NoAgents: true})
 	if o.topN != collect.DefaultProcTopN {
 		t.Errorf("topN = %d, want %d", o.topN, collect.DefaultProcTopN)
 	}
@@ -232,6 +267,12 @@ func TestBackgroundOptionsDefaults(t *testing.T) {
 	if !o.noProcCwd {
 		t.Error("noProcCwd = false, want true")
 	}
+	if !o.noAgents {
+		t.Error("noAgents = false, want true")
+	}
+	if backgroundOptions(daemon.StartConfig{}).noAgents {
+		t.Error("an old config must send the agents")
+	}
 }
 
 // BenchmarkSampleBytes reports the size of one sample at two top-N values.
@@ -241,7 +282,7 @@ func BenchmarkSampleBytes(b *testing.B) {
 		b.Run(fmt.Sprintf("top-n=%d", n), func(b *testing.B) {
 			var rows, raw, gz int
 			for i := 0; i < b.N; i++ {
-				s := buildSample(&options{topN: n, procScanMax: collect.DefaultProcScanMax}, collect.SampleWindow, nil)
+				s := buildSample(&options{topN: n, procScanMax: collect.DefaultProcScanMax}, collect.SampleWindow, nil, nil)
 				var buf bytes.Buffer
 				if err := writeJSON(&buf, s); err != nil {
 					b.Fatal(err)
@@ -256,6 +297,42 @@ func BenchmarkSampleBytes(b *testing.B) {
 				raw, gz = buf.Len(), zb.Len()
 			}
 			b.ReportMetric(float64(rows), "rows/sample")
+			b.ReportMetric(float64(raw), "bytes/sample")
+			b.ReportMetric(float64(gz), "gzip-bytes/sample")
+		})
+	}
+}
+
+// BenchmarkBuildSampleAgents reports the cost of the agents block on live
+// host data. It asserts nothing.
+func BenchmarkBuildSampleAgents(b *testing.B) {
+	for _, on := range []bool{false, true} {
+		name := "agents=off"
+		if on {
+			name = "agents=on"
+		}
+		b.Run(name, func(b *testing.B) {
+			var ag *agentState
+			if on {
+				ag = newAgentState(true, false)
+				defer ag.close()
+			}
+			opts := &options{topN: 40, procScanMax: collect.DefaultProcScanMax, noPorts: true}
+			buildSample(opts, collect.SampleWindow, nil, ag) // warm the cache
+			var raw, gz int
+			b.ResetTimer()
+			for i := 0; i < b.N; i++ {
+				s := buildSample(opts, collect.SampleWindow, nil, ag)
+				var buf bytes.Buffer
+				if err := writeJSON(&buf, s); err != nil {
+					b.Fatal(err)
+				}
+				var zb bytes.Buffer
+				zw := gzip.NewWriter(&zb)
+				_, _ = zw.Write(buf.Bytes())
+				_ = zw.Close()
+				raw, gz = buf.Len(), zb.Len()
+			}
 			b.ReportMetric(float64(raw), "bytes/sample")
 			b.ReportMetric(float64(gz), "gzip-bytes/sample")
 		})

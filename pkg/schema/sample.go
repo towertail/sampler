@@ -19,6 +19,7 @@ type Sample struct {
 	Procs  *ProcList     `json:"procs,omitempty"`
 	Ports  *PortList     `json:"ports,omitempty"`
 	Health *HealthInfo   `json:"health,omitempty"`
+	Agents *AgentList    `json:"agents,omitempty"`
 	Errors []string      `json:"errors"`
 }
 
@@ -98,6 +99,9 @@ type ProcSample struct {
 	Parent     string  `json:"parent,omitempty"`
 	ReadBps    *int64  `json:"read_bps,omitempty"`
 	WriteBps   *int64  `json:"write_bps,omitempty"`
+	// AgentPID is the pid of the AI agent that owns the row. It is the row
+	// pid for the agent root itself.
+	AgentPID int32 `json:"agent_pid,omitempty"`
 }
 
 type HostInfo struct {

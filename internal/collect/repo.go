@@ -21,6 +21,11 @@ type repoFinder struct {
 	cache map[string]string
 }
 
+// RepoRoots returns the repo root of each folder in dirs that has one.
+func RepoRoots(dirs []string) map[string]string {
+	return newRepoFinder(repoBudget).Roots(dirs)
+}
+
 func newRepoFinder(budget time.Duration) *repoFinder {
 	return &repoFinder{stat: os.Stat, budget: budget, cache: map[string]string{}}
 }

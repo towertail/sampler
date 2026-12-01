@@ -4,6 +4,7 @@ package main
 
 import (
 	"bytes"
+	"compress/gzip"
 	"context"
 	"encoding/json"
 	"errors"
@@ -160,6 +161,53 @@ func TestStartSavesNoProcCwd(t *testing.T) {
 	}
 	if !saved().NoProcCwd {
 		t.Fatal("new config lost the saved value")
+	}
+}
+
+func TestStartSavesNoAgents(t *testing.T) {
+	setBoot(t, &fakeBoot{})
+	fakeDetach(t, 3)
+	setStdin(t, strings.NewReader("tok\n"))
+	dir := newHomeDir(t)
+	h := daemon.NewHome(dir)
+	saved := func() daemon.StartConfig {
+		cfg, err := h.LoadConfig()
+		if err != nil {
+			t.Fatal(err)
+		}
+		return cfg
+	}
+
+	args := []string{"start", "--endpoint", "https://x.test", "--token-file", "-", "--boot", "none", "--home", dir}
+	if code, _, stderr := runArgs(args...); code != 0 {
+		t.Fatalf("code = %d, stderr = %q", code, stderr)
+	}
+	if saved().NoAgents {
+		t.Fatal("agents are on by default")
+	}
+	if code, _, stderr := runArgs("start", "--no-agents", "--home", dir); code != 0 {
+		t.Fatalf("code = %d, stderr = %q", code, stderr)
+	}
+	if !saved().NoAgents {
+		t.Fatal("--no-agents: not saved")
+	}
+	if b, _ := os.ReadFile(h.ConfigPath()); !strings.Contains(string(b), `"no_agents": true`) {
+		t.Fatalf("config = %s", b)
+	}
+
+	// A new config from flags keeps the saved value.
+	setStdin(t, strings.NewReader("tok2\n"))
+	if code, _, stderr := runArgs(args...); code != 0 {
+		t.Fatalf("code = %d, stderr = %q", code, stderr)
+	}
+	if !saved().NoAgents {
+		t.Fatal("new config lost the saved value")
+	}
+	if code, _, stderr := runArgs("start", "--no-agents=false", "--home", dir); code != 0 {
+		t.Fatalf("code = %d, stderr = %q", code, stderr)
+	}
+	if saved().NoAgents {
+		t.Fatal("--no-agents=false: still on")
 	}
 }
 
@@ -474,7 +522,7 @@ func TestPushAppliesProcCwdFromReply(t *testing.T) {
 	var smu sync.Mutex
 	var samples []schema.Sample
 	var offAtStart []bool
-	fn := sw.sampleFn(options{noPorts: true, topN: 20, procScanMax: collect.DefaultProcScanMax}, nil)
+	fn := sw.sampleFn(options{noPorts: true, topN: 20, procScanMax: collect.DefaultProcScanMax}, nil, nil)
 	cfg := push.Config{
 		Endpoint: srv.URL, Token: "tok", Interval: 300 * time.Millisecond,
 		FlushInterval: 10 * time.Millisecond, BatchSize: 1, OnProcCwd: sw.Apply,
@@ -587,5 +635,55 @@ func TestStartDetachReal(t *testing.T) {
 	}
 	if b, _ := os.ReadFile(h.LogPath()); !strings.Contains(string(b), "start: sampler") {
 		t.Errorf("log = %q", b)
+	}
+}
+
+func TestPushSamplesHaveAgents(t *testing.T) {
+	var mu sync.Mutex
+	var sample map[string]any
+	got := make(chan struct{})
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.URL.Path != "/v1/ingest/samples" {
+			w.WriteHeader(http.StatusNoContent)
+			return
+		}
+		gz, err := gzip.NewReader(r.Body)
+		if err == nil {
+			line, _ := io.ReadAll(gz)
+			mu.Lock()
+			if sample == nil && json.Unmarshal(bytes.SplitN(line, []byte("\n"), 2)[0], &sample) == nil {
+				close(got)
+			}
+			mu.Unlock()
+		}
+		w.WriteHeader(http.StatusAccepted)
+		io.WriteString(w, `{}`)
+	}))
+	defer srv.Close()
+
+	ag := newAgentState(true, false)
+	defer ag.close()
+	sw := newProcCwdSwitch(false, nil, io.Discard)
+	fn := sw.sampleFn(options{noPorts: true, topN: 20, procScanMax: collect.DefaultProcScanMax}, nil, ag)
+	ctx, cancel := context.WithCancel(context.Background())
+	done := make(chan struct{})
+	go func() {
+		defer close(done)
+		_ = push.Run(ctx, push.Config{
+			Endpoint: srv.URL, Token: "tok", Interval: time.Hour,
+			FlushInterval: 10 * time.Millisecond, BatchSize: 1,
+		}, fn, io.Discard)
+	}()
+	select {
+	case <-got:
+	case <-time.After(30 * time.Second):
+		t.Error("no sample reached the server")
+	}
+	cancel()
+	<-done
+	mu.Lock()
+	defer mu.Unlock()
+	if _, ok := sample["agents"]; !ok {
+		t.Errorf("sample has no agents key: %v", sample)
 	}
 }

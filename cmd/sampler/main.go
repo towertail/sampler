@@ -15,6 +15,7 @@ import (
 
 	"github.com/towertail/sampler/internal/collect"
 	"github.com/towertail/sampler/internal/daemon"
+	"github.com/towertail/sampler/internal/proctree"
 	"github.com/towertail/sampler/internal/push"
 	"github.com/towertail/sampler/internal/scan"
 	"github.com/towertail/sampler/internal/version"
@@ -29,6 +30,7 @@ type options struct {
 	noPorts       bool
 	noHealth      bool
 	noProcCwd     bool
+	noAgents      bool
 	topN          int
 	procScanMax   int
 	maxRuntime    time.Duration
@@ -170,9 +172,14 @@ func newCLI(stdout, stderr io.Writer) *cli.Command {
 					// the expensive ports collector runs every ports-interval
 					// rather than every sample.
 					pc := &portCache{}
+					var ag *agentState
+					if !opts.noAgents {
+						ag = newAgentState(true, false)
+						defer ag.close()
+					}
 					sw := newProcCwdSwitch(opts.noProcCwd, nil, stderr)
 					pcfg.OnProcCwd = sw.Apply
-					return runPush(ctx, pcfg, sw.sampleFn(opts, pc), daemon.Home{}, nil, stderr)
+					return runPush(ctx, pcfg, sw.sampleFn(opts, pc, ag), daemon.Home{}, nil, stderr)
 				},
 			},
 			{
@@ -237,6 +244,7 @@ func metricGatingFlags() []cli.Flag {
 		&cli.BoolFlag{Name: "no-ports", Usage: "skip per-process ports collection"},
 		&cli.BoolFlag{Name: "no-health", Usage: "skip host health collection"},
 		&cli.BoolFlag{Name: "no-proc-cwd", Usage: "do not send the working folder and repo of processes"},
+		&cli.BoolFlag{Name: "no-agents", Usage: "do not attribute processes to AI sessions"},
 		&cli.IntFlag{Name: "top-n", Value: collect.DefaultProcTopN, Usage: "top-N cap for process list"},
 		&cli.IntFlag{Name: "proc-scan-max", Value: collect.DefaultProcScanMax, Usage: "skip the per-process scan above this process count (0 = no limit)"},
 		&cli.DurationFlag{Name: "ports-interval", Value: collect.DefaultPortsInterval, Usage: "ports refresh cadence in streaming mode"},
@@ -252,6 +260,7 @@ func gatingFromCmd(c *cli.Command) options {
 		noPorts:       c.Bool("no-ports"),
 		noHealth:      c.Bool("no-health"),
 		noProcCwd:     c.Bool("no-proc-cwd"),
+		noAgents:      c.Bool("no-agents"),
 		topN:          c.Int("top-n"),
 		procScanMax:   c.Int("proc-scan-max"),
 		portsInterval: c.Duration("ports-interval"),
@@ -283,7 +292,7 @@ func runRoot(ctx context.Context, c *cli.Command, stdout io.Writer) error {
 // runSelfCheck collects one sample without ports, discards it and prints ok.
 func runSelfCheck(w io.Writer) {
 	opts := options{procScanMax: collect.DefaultProcScanMax, noPorts: true}
-	_ = buildSample(&opts, 50*time.Millisecond, nil)
+	_ = buildSample(&opts, 50*time.Millisecond, nil, nil)
 	fmt.Fprintln(w, "ok")
 }
 
@@ -295,8 +304,16 @@ func printVersion(w io.Writer) {
 func runOnce(opts options, stdout io.Writer) error {
 	// One-shot: always do a fresh ports scan, no cache. The
 	// --ports-interval flag is meaningful only in streaming mode.
-	s := buildSample(&opts, collect.SampleWindow, nil)
-	return writeJSON(stdout, s)
+	var ag *agentState
+	if !opts.noAgents {
+		ag = newAgentState(false, true)
+	}
+	s := buildSample(&opts, collect.SampleWindow, nil, ag)
+	err := writeJSON(stdout, s)
+	if ag != nil {
+		ag.close()
+	}
+	return err
 }
 
 func runStream(ctx context.Context, opts options, stdout io.Writer) error {
@@ -334,8 +351,14 @@ func runStream(ctx context.Context, opts options, stdout io.Writer) error {
 	// one tick instead of waiting up to ports-interval.
 	pc := &portCache{}
 
+	var ag *agentState
+	if !opts.noAgents {
+		ag = newAgentState(true, false)
+		defer ag.close()
+	}
+
 	// Emit the first sample immediately.
-	s := buildSample(&opts, collect.SampleWindow, pc)
+	s := buildSample(&opts, collect.SampleWindow, pc, ag)
 	if err := writeJSON(stdout, s); err != nil {
 		return err
 	}
@@ -348,7 +371,7 @@ func runStream(ctx context.Context, opts options, stdout io.Writer) error {
 		case <-sig:
 			return nil
 		case <-ticker.C:
-			s := buildSample(&opts, collect.SampleWindow, pc)
+			s := buildSample(&opts, collect.SampleWindow, pc, ag)
 			if err := writeJSON(stdout, s); err != nil {
 				return err
 			}
@@ -356,13 +379,15 @@ func runStream(ctx context.Context, opts options, stdout io.Writer) error {
 	}
 }
 
-func buildSample(opts *options, window time.Duration, pc *portCache) schema.Sample {
+// buildSample collects one sample. A nil ag leaves out the agents block.
+func buildSample(opts *options, window time.Duration, pc *portCache, ag *agentState) schema.Sample {
 	var (
 		wg                        sync.WaitGroup
 		c                         schema.CPUInfo
 		dio                       schema.DiskIOInfo
 		p                         schema.ProcList
 		cpuErrs, ioErrs, procErrs []string
+		use                       map[int32]proctree.Usage
 	)
 	// The three waits run at the same time.
 	wg.Add(1)
@@ -381,7 +406,7 @@ func buildSample(opts *options, window time.Duration, pc *portCache) schema.Samp
 		wg.Add(1)
 		go func() {
 			defer wg.Done()
-			p, procErrs = collect.Proc(collect.ProcOptions{Window: window, TopN: opts.topN, ScanMax: opts.procScanMax, NoCwd: opts.noProcCwd})
+			p, use, procErrs = collect.Proc(collect.ProcOptions{Window: window, TopN: opts.topN, ScanMax: opts.procScanMax, NoCwd: opts.noProcCwd})
 		}()
 	}
 	wg.Wait()
@@ -426,6 +451,11 @@ func buildSample(opts *options, window time.Duration, pc *portCache) schema.Samp
 	if !opts.noProc {
 		allErrs = append(allErrs, procErrs...)
 		s.Procs = &p
+		if ag != nil && !opts.noAgents && !p.Skipped {
+			list, errs := ag.sample(context.Background(), s.Procs, use, opts.noProcCwd)
+			allErrs = append(allErrs, errs...)
+			s.Agents = list
+		}
 	}
 
 	if !opts.noPorts {

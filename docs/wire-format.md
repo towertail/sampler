@@ -191,6 +191,7 @@ The fixtures `testdata/scan-linux.ndjson`, `testdata/scan-darwin.ndjson` and `te
 | `--self-check` | — | Collect one sample, throw it away, print `ok` + exit 0. Used to verify the binary runs on the target kernel before the app commits to using it. |
 | `--no-disk` / `--no-net` / `--no-proc` / `--no-ports` / `--no-health` | off | Escape hatches if a specific collector hangs on a weird host — Mac-side config disables it for that server. |
 | `--no-proc-cwd` | off | Do not send `cwd` and `repo` of the process rows. Valid for the root command, `once`, `stream`, `push` and `start`. |
+| `--no-agents` | off | Do not attribute processes to AI sessions: no `agents` block and no `agent_pid`. Valid for the root command, `once`, `stream`, `push` and `start`. |
 | `--proc-scan-max <int>` | 10000 | Skip the per-process scan when the host has more processes than this. `procs` then carries only `total` and `skipped=true`. The scan costs about 0.6 ms per process, so this keeps one sample under the client's 10 s timeout. `0` disables the limit. The `health` counts are always collected. |
 | `--top-n <int>` | 40 | Cap on the process list. Returns the union of top-N by CPU%, top-N by RSS and the top 10 by I/O rate, deduped (so you get between N and 2N+10 rows). With the default, a sample has 40 to 90 rows. `0` disables the cap. |
 | `--ports-interval <dur>` | 10s | How often the streaming sampler rebuilds the per-process ports table. Between refreshes the previous snapshot is re-emitted with its `collected_ts` unchanged. Ignored in `--once` mode (always one fresh scan). |
@@ -202,7 +203,7 @@ The `scan` subcommand has its own flags (§3.4). The `push` and `start` subcomma
 
 ```
 towertail-sampler push --endpoint <url> --token-file <file> [--allow-control] [--allow-disk-scan]
-towertail-sampler start --endpoint <url> --token-file - [--allow-control] [--allow-disk-scan] [--no-proc-cwd] [--boot auto|linger|launchagent|cron|none]
+towertail-sampler start --endpoint <url> --token-file - [--allow-control] [--allow-disk-scan] [--no-proc-cwd] [--no-agents] [--boot auto|linger|launchagent|cron|none]
 towertail-sampler start | stop | status
 ```
 
@@ -213,6 +214,7 @@ Push mode sends samples over HTTPS to a Towertail server. The server contract is
 | `--allow-control` | off | Do the `kill_process` control messages. |
 | `--allow-disk-scan` | off | Do the `disk_scan` control messages. |
 | `--no-proc-cwd` | off | Do not send `cwd` and `repo`. `start` saves the value as `no_proc_cwd` in `sampler.json`. |
+| `--no-agents` | off | Do not send `agents` and `agent_pid`. `start` saves the value as `no_agents` in `sampler.json`. |
 | `--heartbeat <dur>` | 15s | Time between polls of `GET /v1/control/next`. The sampler polls only when `--allow-control` or `--allow-disk-scan` is on. |
 
 **Send timing.** The sampler sends each sample as soon as it has collected it. The flush period is the longest wait. After a good send, the sampler sends the rest of the buffer at once, in batches. `push` has the flags `--flush` (default 5 s) and `--batch` (default 10). `start` has no such flags, and it uses these defaults. A collection that takes longer than the interval writes `push: sample took …` in the log, at most once a minute.
@@ -233,7 +235,7 @@ Push mode sends samples over HTTPS to a Towertail server. The server contract is
 
 **Background mode.** `start` keeps the sampler running with no sudo and no service setup. It works on Linux and macOS. On Windows, `start`, `stop` and `boot` print `unsupported on windows` and exit with code 2.
 
-- `start` with `--endpoint` and `--token-file` saves the config (`sampler.json`) and the token (`sampler.token`, mode 0600). `--token-file -` reads one line from stdin. The token is never in argv. `start` with no flag reads the saved files. `start --no-proc-cwd[=false]` with no `--endpoint`, `--token-file` or `--join` changes only `no_proc_cwd` in the saved config. Restart the sampler to apply it. A new config from `--endpoint` keeps the saved `no_proc_cwd` when the flag is not set. With no saved config it exits with code 2 and the message `not set up: run start with --endpoint and --token-file`.
+- `start` with `--endpoint` and `--token-file` saves the config (`sampler.json`) and the token (`sampler.token`, mode 0600). `--token-file -` reads one line from stdin. The token is never in argv. `start` with no flag reads the saved files. `start --no-proc-cwd[=false]` with no `--endpoint`, `--token-file` or `--join` changes only `no_proc_cwd` in the saved config. Restart the sampler to apply it. `start --no-agents[=false]` works in the same way for `no_agents`. A new config from `--endpoint` keeps the saved `no_proc_cwd` and `no_agents` when the flag is not set. With no saved config it exits with code 2 and the message `not set up: run start with --endpoint and --token-file`.
 - `start --join <token> [--name <name>]` trades a one-use join token for a sampler token (`POST /v1/sampler/join`, `docs/wire.md` §3.0.1) and saves the token that comes back, not the join token. The request has the host name (`--name`, default: the host name) and `host.machine_id`, so that a second install on the same host makes no second node. An `endpoint` in the reply replaces `--endpoint`. A rejected join token or a full plan gives exit code 2.
 - `scripts/install.sh --join <token> --name <name> [--endpoint <url>] [--version <x.y.z>]` is a release asset. It needs no sudo. It downloads `towertail-sampler-<os>-<arch>` to `~/.towertail/bin/`, checks the SHA-256 against `manifest.json` of the release, runs `start --join ... --boot auto` and prints the `status` JSON.
 - `--boot` sets the entry that starts the sampler after a reboot. The default is the saved value, else `auto`. A failure prints a warning and the start goes on.
@@ -330,7 +332,7 @@ One JSON object per sample. Newline-delimited in streaming mode. Fields are stab
     "visible": 311,
     "items": [
       { "pid": 812, "ppid": 1, "name": "postgres", "cmd": "postgres: main", "user": "postgres", "cpu_pct": 42.7, "rss": 536870912, "threads": 6, "state": "S", "read_bytes": 58720256, "write_bytes": 12582912, "parent": "systemd", "read_bps": 1048576, "write_bps": 262144 },
-      { "pid": 914, "ppid": 1, "name": "node",     "cmd": "node /app/server.js", "user": "app", "cpu_pct": 18.3, "rss": 430080000, "threads": 12, "state": "S", "cwd": "/srv/app/web", "repo": "/srv/app", "parent": "pm2" }
+      { "pid": 914, "ppid": 1, "name": "node",     "cmd": "node /app/server.js", "user": "app", "cpu_pct": 18.3, "rss": 430080000, "threads": 12, "state": "S", "cwd": "/srv/app/web", "repo": "/srv/app", "parent": "pm2", "agent_pid": 52110 }
     ]
   },
   "ports": {
@@ -355,6 +357,39 @@ One JSON object per sample. Newline-delimited in streaming mode. Fields are stab
     "psi": { "cpu_some": 0.01, "mem_some": 0, "mem_full": 0, "io_some": 72.74, "io_full": 66.56 },
     "mem_pressure": 1,
     "mem_pressure_pct": 58
+  },
+  "agents": {
+    "total": 3,
+    "active": 1,
+    "cpu_pct": 487.4,
+    "rss": 1204224000,
+    "procs": 11,
+    "idle": {
+      "count": 2,
+      "cpu_pct": 0.3,
+      "rss": 163840000,
+      "items": [
+        { "pid": 41107, "start_ts": "2026-04-20T08:15:02.000Z", "kind": "claude", "headless": false, "parent_pid": 41090, "session": { "id": "7c1d0e52-4b8a-4f0e-9d3a-0a5b6c7d8e9f", "title": "Fix the login test", "status": "idle" }, "driver": "tmux", "cpu_pct": 0.2, "rss": 98304000 },
+        { "pid": 40220, "start_ts": "2026-04-19T17:02:44.000Z", "kind": "codex", "headless": true, "cpu_pct": 0.1, "rss": 65536000 }
+      ]
+    },
+    "items": [
+      {
+        "pid": 52110, "start_ts": "2026-04-20T19:01:12.000Z", "kind": "claude", "headless": false, "parent_pid": 52101,
+        "session": { "id": "3f9a1b64-2c7d-4e5f-8a90-1b2c3d4e5f60", "title": "Speed up the build", "status": "busy", "version": "2.1.0", "model": "claude-opus-4" },
+        "drivers": [
+          { "kind": "ssh", "pid": 52001, "start_ts": "2026-04-20T18:59:40.000Z", "ctx": { "client_ip": "203.0.113.7", "client_port": "50022", "tty": "/dev/pts/3", "user": "deploy" } },
+          { "kind": "tmux", "pid": 52040, "start_ts": "2026-04-20T19:00:03.000Z", "primary": true, "ctx": { "pane": "%3", "session": "work", "socket": "/tmp/tmux-1000/default", "window": "2", "window_name": "build" } }
+        ],
+        "cwd": "/srv/app/service", "repo": "/srv/app", "cpu_pct": 481.2, "rss": 1073741824, "procs": 9,
+        "top": { "pid": 52390, "name": "swiftpm-testing", "cpu_pct": 470.5 }
+      },
+      {
+        "pid": 52204, "start_ts": "2026-04-20T19:03:30.000Z", "kind": "claude", "headless": true, "parent_pid": 52110,
+        "session": { "id": "9d8c7b6a-5e4f-4a3b-9c2d-1e0f9a8b7c6d", "status": "busy", "version": "2.1.0" },
+        "cwd": "/srv/app/service", "repo": "/srv/app", "cpu_pct": 6.2, "rss": 41943040, "procs": 2
+      }
+    ]
   },
   "errors": []
 }
@@ -389,6 +424,19 @@ One JSON object per sample. Newline-delimited in streaming mode. Fields are stab
 - **`procs.items[].cwd`**: the working folder of the process, as an absolute path. Omitted when the OS denies the read, and when `--no-proc-cwd` is set or the server sent `proc_cwd: false`.
 - **`procs.items[].repo`**: the absolute path of the nearest folder, from `cwd` upward, that holds a `.git` entry (a folder, or a file in a worktree). Omitted when there is none. The lookup has a budget of 100 ms for each scan and a cache of the folders it read. When the budget ends, the rows that remain have no `repo`. Omitted with `cwd`.
 - **`procs.items[].parent`**: the name of the process with pid `ppid`. The sampler sends the raw name, also for pid 1 and for init systems. Omitted when the parent is not in the scan.
+- **`procs.items[].agent_pid`**: the pid of the AI agent that owns the row. The row of the agent itself has its own pid. A process belongs to its nearest agent ancestor, so a sub-agent owns its own children. Omitted when no agent owns the row, and with `--no-agents`.
+- **`agents`**: the roll-up of AI sessions. A session is one top-level agent with its sub-agents. The sampler reads the full process table of the host in one pass, so an agent shows even when it is not in `procs.items`. Omitted with `--no-proc`, with `--no-agents`, and when `procs.skipped` is `true`. The sampler sends the full context on each sample: the client keeps no state. The agent kinds are `claude`, `codex`, `opencode`, `gemini` and `generic`.
+  - `total`, `active`, `idle.count`: the numbers of top-level sessions. Always `total == active + idle.count`.
+  - `cpu_pct`, `rss`, `procs`: the sums over all sessions. Each process counts for one agent only. `cpu_pct` is in percent of one core (100 is one core).
+  - `idle`: the sessions below both limits (CPU under 5% and RSS under 500 MB). `cpu_pct` and `rss` are the sums of these sessions.
+  - `items[]`: the agents of the sessions at or above one limit (CPU 5% of one core or RSS 500 MB), most CPU first. A sub-agent has its own item with `parent_pid` set. `cpu_pct`, `rss` and `procs` count only the processes that the agent owns. `headless` is `true` for a non-interactive run.
+  - `items[].session`: the session context that the agent profile reads: `id`, `title`, `status`, `version` and `model`. Each key is omitted when unknown. `model` comes from the last assistant record of the transcript. The sampler never sends a prompt or a secret.
+  - `items[].drivers[]`: the stack that runs the agent, outer to inner. `kind` is, for example, `orca`, `conductor`, `trebi`, `jobi`, `github`, `gitlab`, `buildkite`, `circleci`, `jenkins`, `ci`, `cursor`, `windsurf`, `vscode`, `jetbrains`, `ssh`, `container`, `systemd`, `tmux`, `screen`, `cron`, `launchd`, `shell`, `terminal` or `detached`. `primary` marks the layer that the UI shows first. A new profile needs no schema change.
+  - `items[].drivers[].ctx`: a map from string to string. The keys by kind: `orca`: `terminal`, `version`, `worktree_id`, `tab_title`, `workspace`, `orphaned`. CI kinds: `repo`, `workflow`, `job`, `run_id`, `attempt`, `runner`, `server`, `project`, `pipeline_id`, `job_id`, `url`. `ssh`: `client_ip`, `client_port`, `tty`, `user`. `tmux`: `pane`, `socket`, `session`, `window`, `window_name`. `screen`: `session`. IDE kinds: `app`, `version`. `terminal`: `app`, `version`, `session_id`. `shell`: `shell`, `tty`. `container`: `container_id`. `systemd`: `unit`. `launchd`: `label`. `conductor`: `workspace`. `trebi`: `run`, `workspace`, `agent`. `jobi`: `task`, `tool`. A client must ignore keys that it does not know.
+  - `items[].cwd`, `items[].repo`: the working folder of the agent and its repo root, as for `procs.items[].cwd` and `repo`. Omitted with `--no-proc-cwd` or when the server sent `proc_cwd: false`.
+  - `items[].top`: the owned process with the most CPU. Omitted when the agent owns no other process.
+  - `idle.items[]`: up to 100 short rows of the idle sessions, most CPU first. A row has `pid`, `start_ts`, `kind`, `headless`, `parent_pid`, `session` (`id`, `title` and `status` only), `driver` (the kind of the primary driver), `cpu_pct` and `rss`. It has no `drivers` and no `top`. `idle.count` can be larger than the length of `items`.
+  - Cost: the scan reads the environment of a process only for the keys of the profiles (§7). Detail reads (titles, tmux and Orca names) run in the background and show in a later sample. In `--once` mode the sampler waits at most 1 s for them. It then saves them in `~/.towertail/agents-cache.json` (mode 0600), and the next `--once` run shows them at once. The file holds titles and context, no environment value. Entries older than 24 h are dropped.
 - **`ports`**: per-process aggregate of open sockets. Refreshed every `--ports-interval` (default 10s) in streaming mode and re-emitted unchanged in between — `collected_ts` is the wall-clock when the snapshot was actually built and lets the client render staleness. Omitted when `--no-ports` is set. `root` mirrors `procs.root` (matters because non-root on Linux can see system-wide listeners but PIDs for *other users'* sockets come back as 0). `total` is the number of connections gopsutil returned; `truncated=true` when `max_conn` was hit and some connections are not represented. Each `items[]` row is one PID: `listen_tcp` / `listen_udp` are sorted, deduped local ports the process is listening on, `est_out` / `est_in` count outbound vs inbound ESTABLISHED TCP connections (inbound = peer connected to one of our listeners; outbound = we connected to a peer), `udp_sockets` counts UDP sockets without a peer (UDP is connectionless — this is "how many open UDP ports this process holds"), `top_remote_ports` is the most-frequent remote ports for outbound connections capped at 5 entries (so the UI can spot "talking to a lot of :443" patterns). Listening sockets and processes with no sockets are skipped — empty `items[]` is normal on a quiet host. Aggregating server-side keeps the wire payload bounded (≤50 rows in practice) regardless of connection count.
 
 Omitted fields for v1: per-CPU breakdown, temperature, GPU, sensors, per-process network bytes (not exposed by Linux or macOS kernels without root + eBPF / private frameworks). Per-process disk I/O **is** included but may be `null` per-row on Linux without `CAP_SYS_PTRACE` and is always `null` on macOS.
@@ -483,6 +531,8 @@ Running as the SSH-authenticated **non-root** user:
 
 **If the user later wants root-gated metrics** (per-proc I/O, cross-user visibility on macOS), the path is `sudo setcap cap_sys_ptrace,cap_dac_read_search+ep ~/.towertail/towertail-sampler` on Linux, or invoking the sampler under `sudo` via SSH. The sampler checks euid at startup and widens the `procs` payload automatically.
 
+**AI sessions.** The sampler reads the environment of a process only for a fixed allow-list of keys. The keys come from the agent and driver profiles. It drops all other values at once and never logs a value. It never reads `~/.claude/sessions/*.key`. Detail runs only for processes of the sampler user. The detail commands (`tmux`, `orca`) run with no shell and a 2 s limit. `--no-agents` turns the whole feature off.
+
 **Scans.** The `scan` subcommand runs as the SSH user and needs no privilege. Folders that the user cannot read go into `no_access`. On macOS, the app that starts the sampler needs Full Disk Access to read `~/Library/Mail`, `~/Library/Messages` and other protected folders. Without it these folders are in `no_access`. A recommendation with `elevated: true` needs `sudo` or an administrator shell. The sampler never runs these commands: the user copies them.
 
 **Windows permissions.** `IsRoot()` on Windows maps to an **elevated token** (same thing as a process launched from an "Administrator: PowerShell" session). Non-elevated users already see per-process `read_bytes`/`write_bytes` for their own processes via `GetProcessIoCounters`; running elevated extends that to all users' processes and unlocks kernel-protected entries (PID 0, PID 4 System). Aggregate CPU/mem/disk/net need no elevation. The sampler detects elevation via `OpenProcessToken` + `TokenElevation` and surfaces it as `procs.root=true`.
@@ -511,7 +561,9 @@ Running as the SSH-authenticated **non-root** user:
 │   └── sampler/
 │       └── main.go              # CLI (urfave/cli), mode dispatch, JSON emit
 ├── internal/
+│   ├── attrib/                  # AI session attribution: engine, env allow-list, detail cache, agent and driver profiles
 │   ├── collect/                 # gopsutil wrappers: cpu, mem, disk, net, host, proc, ports, health
+│   ├── proctree/                # one-pass process table (pid, ppid, name, start, uid, tty) and tree queries
 │   ├── push/                    # push mode and disk scan jobs (experimental)
 │   ├── scan/                    # scan mode: walker, prune, categories, cleanup rules
 │   └── version/

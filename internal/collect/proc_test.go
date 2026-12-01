@@ -15,7 +15,7 @@ import (
 )
 
 func TestProcLive(t *testing.T) {
-	list, errs := Proc(ProcOptions{Window: 50 * time.Millisecond, TopN: 5})
+	list, _, errs := Proc(ProcOptions{Window: 50 * time.Millisecond, TopN: 5})
 	if len(errs) > 0 {
 		t.Logf("non-fatal errors: %v", errs)
 	}
@@ -91,7 +91,7 @@ func TestUnionTopNDedups(t *testing.T) {
 }
 
 func TestProcSkipsScanAboveMax(t *testing.T) {
-	list, _ := Proc(ProcOptions{Window: 50 * time.Millisecond, TopN: 20, ScanMax: 1})
+	list, _, _ := Proc(ProcOptions{Window: 50 * time.Millisecond, TopN: 20, ScanMax: 1})
 	if !list.Skipped {
 		t.Fatalf("expected Skipped with scanMax=1, total=%d", list.Total)
 	}
@@ -227,7 +227,7 @@ func TestProcScanDetailOnlyForKeptRows(t *testing.T) {
 	}
 	// PIDs 29 and 30 have the top CPU%. PIDs 1 and 2 have the top RSS.
 	procs[0].rss = 1000
-	list, _ := fakeScan(ProcOptions{Window: 200 * time.Millisecond, TopN: 2}, procs...).run()
+	list, _, _ := fakeScan(ProcOptions{Window: 200 * time.Millisecond, TopN: 2}, procs...).run()
 	if list.Visible != 30 || len(list.Items) != 4 {
 		t.Fatalf("visible = %d, items = %d", list.Visible, len(list.Items))
 	}
@@ -288,7 +288,7 @@ func TestProcScanDefaultTopNBound(t *testing.T) {
 		t.Run(tt.name, func(t *testing.T) {
 			procs := build(tt.shape)
 			opts := ProcOptions{Window: 200 * time.Millisecond, TopN: DefaultProcTopN}
-			list, _ := fakeScan(opts, procs...).run()
+			list, _, _ := fakeScan(opts, procs...).run()
 			if len(list.Items) != tt.want {
 				t.Fatalf("items = %d, want %d", len(list.Items), tt.want)
 			}
@@ -317,7 +317,7 @@ func TestProcScanReadBpsFromTwoSnapshots(t *testing.T) {
 	bad := newFakeProc(2, "b")
 	bad.reads = []uint64{0, 3000}
 	bad.ioErrAt0 = true
-	list, _ := fakeScan(ProcOptions{Window: 200 * time.Millisecond}, p, bad).run()
+	list, _, _ := fakeScan(ProcOptions{Window: 200 * time.Millisecond}, p, bad).run()
 	got := map[int32]schema.ProcSample{}
 	for _, it := range list.Items {
 		got[it.PID] = it
@@ -344,7 +344,7 @@ func TestProcScanParentFromNames(t *testing.T) {
 	child.ppid = 10
 	orphan := newFakeProc(30, "lone")
 	orphan.ppid = 999
-	list, _ := fakeScan(ProcOptions{Window: time.Millisecond}, parent, child, orphan).run()
+	list, _, _ := fakeScan(ProcOptions{Window: time.Millisecond}, parent, child, orphan).run()
 	got := map[int32]schema.ProcSample{}
 	for _, it := range list.Items {
 		got[it.PID] = it
@@ -364,7 +364,7 @@ func TestProcScanNoCwd(t *testing.T) {
 		t.Error("repo lookup with NoCwd")
 		return nil, os.ErrNotExist
 	}, budget: time.Second, cache: map[string]string{}}
-	list, _ := s.run()
+	list, _, _ := s.run()
 	if p.calls["Cwd"] != 0 {
 		t.Errorf("Cwd calls = %d, want 0", p.calls["Cwd"])
 	}
@@ -377,7 +377,7 @@ func TestProcScanHidesSelf(t *testing.T) {
 	self := newFakeProc(5, "towertail-sampler.exe")
 	other := newFakeProc(6, "x")
 	s := fakeScan(ProcOptions{Window: time.Millisecond}, self, other)
-	list, _ := s.run()
+	list, _, _ := s.run()
 	if len(list.Items) != 1 || list.Items[0].PID != 6 {
 		t.Fatalf("items = %+v", list.Items)
 	}
@@ -401,7 +401,7 @@ func TestProcLiveChildFolder(t *testing.T) {
 	}
 	t.Cleanup(func() { _ = cmd.Process.Kill(); _ = cmd.Wait() })
 
-	list, _ := Proc(ProcOptions{Window: 50 * time.Millisecond})
+	list, _, _ := Proc(ProcOptions{Window: 50 * time.Millisecond})
 	for _, it := range list.Items {
 		if it.PID != int32(cmd.Process.Pid) {
 			continue
@@ -419,4 +419,54 @@ func TestProcLiveChildFolder(t *testing.T) {
 		return
 	}
 	t.Fatal("child process not in the list")
+}
+
+func manyFakeProcs(n int32) []*fakeProc {
+	var procs []*fakeProc
+	for i := int32(1); i <= n; i++ {
+		p := newFakeProc(i, "p")
+		p.cpu = []float64{0, float64(i) * 0.01}
+		p.rss = 1
+		p.reads = []uint64{0, 0}
+		procs = append(procs, p)
+	}
+	procs[0].rss = 1000
+	return procs
+}
+
+func TestProcScanUsageBeforeCut(t *testing.T) {
+	list, use, _ := fakeScan(ProcOptions{Window: 200 * time.Millisecond, TopN: 2}, manyFakeProcs(30)...).run()
+	if len(use) != 30 || len(list.Items) != 4 {
+		t.Fatalf("usage = %d, items = %d, want 30 and 4", len(use), len(list.Items))
+	}
+	if use[1].Name != "p" || use[1].RSS != 1000 {
+		t.Errorf("usage of pid 1 = %+v", use[1])
+	}
+}
+
+func TestProcScanUsageNilWhenSkipped(t *testing.T) {
+	_, use, _ := fakeScan(ProcOptions{Window: time.Millisecond, ScanMax: 1}, manyFakeProcs(3)...).run()
+	if use != nil {
+		t.Errorf("usage = %v, want nil", use)
+	}
+}
+
+func TestProcPIDs(t *testing.T) {
+	cmd := exec.Command("sleep", "5")
+	if err := cmd.Start(); err != nil {
+		t.Skipf("cannot start sleep: %v", err)
+	}
+	t.Cleanup(func() { _ = cmd.Process.Kill(); _ = cmd.Wait() })
+	list, errs := ProcPIDs(ProcOptions{Window: 50 * time.Millisecond}, []int32{int32(os.Getpid()), int32(cmd.Process.Pid)})
+	if len(list.Items) != 2 {
+		t.Fatalf("items = %d, errs = %v", len(list.Items), errs)
+	}
+	for _, it := range list.Items {
+		if it.Cmd == "" || it.StartTS == "" {
+			t.Errorf("row %d lacks cmd or start_ts: %+v", it.PID, it)
+		}
+	}
+	if _, errs := ProcPIDs(ProcOptions{Window: time.Millisecond}, []int32{1 << 30}); len(errs) != 1 {
+		t.Errorf("errs = %v, want one line", errs)
+	}
 }

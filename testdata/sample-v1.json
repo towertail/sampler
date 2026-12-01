@@ -59,7 +59,7 @@
     "visible": 311,
     "items": [
       { "pid": 812, "ppid": 1, "name": "postgres", "cmd": "postgres: main", "user": "postgres", "cpu_pct": 42.7, "rss": 536870912, "threads": 6, "state": "S", "start_ts": "2026-04-08T08:31:14.000Z", "read_bytes": 58720256, "write_bytes": 12582912, "parent": "systemd", "read_bps": 1048576, "write_bps": 262144 },
-      { "pid": 914, "ppid": 1, "name": "node",     "cmd": "node /app/server.js", "user": "app", "cpu_pct": 18.3, "rss": 430080000, "threads": 12, "state": "S", "cwd": "/srv/app/web", "repo": "/srv/app", "parent": "pm2" }
+      { "pid": 914, "ppid": 1, "name": "node",     "cmd": "node /app/server.js", "user": "app", "cpu_pct": 18.3, "rss": 430080000, "threads": 12, "state": "S", "cwd": "/srv/app/web", "repo": "/srv/app", "parent": "pm2", "agent_pid": 52110 }
     ]
   },
   "ports": {
@@ -84,6 +84,39 @@
     "psi": { "cpu_some": 0.01, "mem_some": 0, "mem_full": 0, "io_some": 72.74, "io_full": 66.56 },
     "mem_pressure": 1,
     "mem_pressure_pct": 58
+  },
+  "agents": {
+    "total": 3,
+    "active": 1,
+    "cpu_pct": 487.4,
+    "rss": 1204224000,
+    "procs": 11,
+    "idle": {
+      "count": 2,
+      "cpu_pct": 0.3,
+      "rss": 163840000,
+      "items": [
+        { "pid": 41107, "start_ts": "2026-04-20T08:15:02.000Z", "kind": "claude", "headless": false, "parent_pid": 41090, "session": { "id": "7c1d0e52-4b8a-4f0e-9d3a-0a5b6c7d8e9f", "title": "Fix the login test", "status": "idle" }, "driver": "tmux", "cpu_pct": 0.2, "rss": 98304000 },
+        { "pid": 40220, "start_ts": "2026-04-19T17:02:44.000Z", "kind": "codex", "headless": true, "cpu_pct": 0.1, "rss": 65536000 }
+      ]
+    },
+    "items": [
+      {
+        "pid": 52110, "start_ts": "2026-04-20T19:01:12.000Z", "kind": "claude", "headless": false, "parent_pid": 52101,
+        "session": { "id": "3f9a1b64-2c7d-4e5f-8a90-1b2c3d4e5f60", "title": "Speed up the build", "status": "busy", "version": "2.1.0", "model": "claude-opus-4" },
+        "drivers": [
+          { "kind": "ssh", "pid": 52001, "start_ts": "2026-04-20T18:59:40.000Z", "ctx": { "client_ip": "203.0.113.7", "client_port": "50022", "tty": "/dev/pts/3", "user": "deploy" } },
+          { "kind": "tmux", "pid": 52040, "start_ts": "2026-04-20T19:00:03.000Z", "primary": true, "ctx": { "pane": "%3", "session": "work", "socket": "/tmp/tmux-1000/default", "window": "2", "window_name": "build" } }
+        ],
+        "cwd": "/srv/app/service", "repo": "/srv/app", "cpu_pct": 481.2, "rss": 1073741824, "procs": 9,
+        "top": { "pid": 52390, "name": "swiftpm-testing", "cpu_pct": 470.5 }
+      },
+      {
+        "pid": 52204, "start_ts": "2026-04-20T19:03:30.000Z", "kind": "claude", "headless": true, "parent_pid": 52110,
+        "session": { "id": "9d8c7b6a-5e4f-4a3b-9c2d-1e0f9a8b7c6d", "status": "busy", "version": "2.1.0" },
+        "cwd": "/srv/app/service", "repo": "/srv/app", "cpu_pct": 6.2, "rss": 41943040, "procs": 2
+      }
+    ]
   },
   "errors": []
 }

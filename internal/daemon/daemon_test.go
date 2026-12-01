@@ -5,6 +5,7 @@ package daemon
 import (
 	"bytes"
 	"errors"
+	"io"
 	"os"
 	"path/filepath"
 	"strings"
@@ -61,7 +62,7 @@ func TestConfigRoundTrip(t *testing.T) {
 	if _, err := h.LoadConfig(); !errors.Is(err, os.ErrNotExist) {
 		t.Fatalf("empty home: %v", err)
 	}
-	want := StartConfig{Endpoint: "https://x", Interval: 30 * time.Second, AllowControl: true, Insecure: true, Boot: "cron", NoProcCwd: true}
+	want := StartConfig{Endpoint: "https://x", Interval: 30 * time.Second, AllowControl: true, Insecure: true, Boot: "cron", NoProcCwd: true, NoAgents: true}
 	if err := h.SaveConfig(want); err != nil {
 		t.Fatal(err)
 	}
@@ -82,7 +83,7 @@ func TestOldConfigSendsFolders(t *testing.T) {
 		t.Fatal(err)
 	}
 	got, err := h.LoadConfig()
-	if err != nil || got.NoProcCwd {
+	if err != nil || got.NoProcCwd || got.NoAgents {
 		t.Fatalf("config = %+v, %v", got, err)
 	}
 	if err := h.SetNoProcCwd(true); err != nil {
@@ -228,5 +229,31 @@ func TestStampPrefixesTime(t *testing.T) {
 	ts, rest, ok := strings.Cut(b.String(), " ")
 	if _, perr := time.Parse(time.RFC3339, ts); !ok || perr != nil || rest != "hello\n" {
 		t.Fatalf("line = %q", b.String())
+	}
+}
+
+func TestAgentsCacheWriteMode(t *testing.T) {
+	h := newHome(t)
+	if _, err := h.LoadAgentsCache(); !errors.Is(err, os.ErrNotExist) {
+		t.Fatalf("empty home: %v", err)
+	}
+	err := h.SaveAgentsCache(func(w io.Writer) error {
+		_, err := io.WriteString(w, `{"v":1}`)
+		return err
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	assertMode(t, h.AgentsCachePath(), 0o600)
+	f, err := h.LoadAgentsCache()
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer f.Close()
+	if b, _ := io.ReadAll(f); string(b) != `{"v":1}` {
+		t.Errorf("cache = %q", b)
+	}
+	if err := h.SaveAgentsCache(func(io.Writer) error { return errors.New("x") }); err == nil {
+		t.Error("a write error must fail the save")
 	}
 }

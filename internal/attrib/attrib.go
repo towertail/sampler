@@ -238,6 +238,13 @@ type Result struct {
 	Owner map[int32]int32
 }
 
+// Mark sets AgentPID on the rows that an agent owns.
+func (r Result) Mark(items []schema.ProcSample) {
+	for i := range items {
+		items[i].AgentPID = r.Owner[items[i].PID]
+	}
+}
+
 // Sample finds the sessions in tbl and adds the usage use. noCwd removes
 // cwd and repo from the items; the profiles still use the cwd on the host.
 func (t *Attributor) Sample(ctx context.Context, tbl proctree.Table, use map[int32]proctree.Usage, noCwd bool) Result {

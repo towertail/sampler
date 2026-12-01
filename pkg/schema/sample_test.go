@@ -84,3 +84,27 @@ func TestProcSampleFolderKeysOmitWhenEmpty(t *testing.T) {
 		}
 	}
 }
+
+func TestProcSampleAgentPIDOmit(t *testing.T) {
+	b, _ := json.Marshal(ProcSample{PID: 1, Name: "x"})
+	if strings.Contains(string(b), "agent_pid") {
+		t.Errorf("zero agent_pid is in the output: %s", b)
+	}
+	b, _ = json.Marshal(ProcSample{PID: 1, Name: "x", AgentPID: 62092})
+	if !strings.Contains(string(b), `"agent_pid":62092`) {
+		t.Errorf("agent_pid is missing: %s", b)
+	}
+}
+
+func TestSampleAgentsOmit(t *testing.T) {
+	s := Sample{V: 1, Errors: []string{}}
+	b, _ := json.Marshal(s)
+	if strings.Contains(string(b), `"agents"`) {
+		t.Errorf("nil Agents gives the key: %s", b)
+	}
+	s.Agents = &AgentList{Items: []AgentItem{}}
+	b, _ = json.Marshal(s)
+	if !strings.Contains(string(b), `"agents"`) {
+		t.Errorf("Agents key is missing: %s", b)
+	}
+}
