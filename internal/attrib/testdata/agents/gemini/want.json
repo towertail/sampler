@@ -1,0 +1,74 @@
+[
+  {
+    "pid": 72001,
+    "name": "zsh",
+    "match": false
+  },
+  {
+    "pid": 72010,
+    "name": "gemini",
+    "match": true,
+    "session": {
+      "Kind": "gemini",
+      "PID": 72010,
+      "StartMS": 1796140800000,
+      "Headless": false,
+      "SessionID": "",
+      "Title": "",
+      "Status": "",
+      "Version": "",
+      "Model": "gemini-pro",
+      "Cwd": "/Users/dev/gem",
+      "Ref": ""
+    },
+    "detail": {
+      "Kind": "gemini",
+      "PID": 72010,
+      "StartMS": 1796140800000,
+      "Headless": false,
+      "SessionID": "0ffafcfe-c6d0-4457-8c52-54b537ba3445",
+      "Title": "Explain the build script",
+      "Status": "",
+      "Version": "",
+      "Model": "gemini-pro",
+      "Cwd": "/Users/dev/gem",
+      "Ref": ".gemini/tmp/5e584a56a915aee8f2915ee37b05025186c2db9a9885e65fc636c44cfed216c3/chats/session-2026-12-01T16-02-0ffafcfe.jsonl"
+    }
+  },
+  {
+    "pid": 72020,
+    "name": "node",
+    "match": true,
+    "session": {
+      "Kind": "gemini",
+      "PID": 72020,
+      "StartMS": 1796140800000,
+      "Headless": true,
+      "SessionID": "",
+      "Title": "",
+      "Status": "",
+      "Version": "",
+      "Model": "",
+      "Cwd": "/Users/dev/nohome",
+      "Ref": ""
+    },
+    "detail": {
+      "Kind": "gemini",
+      "PID": 72020,
+      "StartMS": 1796140800000,
+      "Headless": true,
+      "SessionID": "",
+      "Title": "",
+      "Status": "",
+      "Version": "",
+      "Model": "",
+      "Cwd": "/Users/dev/nohome",
+      "Ref": ""
+    }
+  },
+  {
+    "pid": 72030,
+    "name": "node",
+    "match": false
+  }
+]

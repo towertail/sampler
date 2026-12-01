@@ -1,0 +1,5 @@
+{"type":"session_meta","payload":{"id":"01a23340-67e7-79a2-9064-bdba3dd59766","cwd":"/Users/dev/cx","cli_version":"0.172.0","originator":"cli"}}
+{"type":"response_item","payload":{"type":"message","role":"developer","content":[{"type":"input_text","text":"<permissions>x</permissions>"}]}}
+{"type":"response_item","payload":{"type":"message","role":"user","content":[{"type":"input_text","text":"<environment_context>\n  <cwd>/x</cwd>\n</environment_context>"}]}}
+{"type":"turn_context","payload":{"cwd":"/Users/dev/cx","model":"gpt-5-codex"}}
+{"type":"response_item","payload":{"type":"message","role":"user","content":[{"type":"input_text","text":"Add a retry to the uploader\nand log each try"}]}}

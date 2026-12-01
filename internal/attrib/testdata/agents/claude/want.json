@@ -1,0 +1,79 @@
+[
+  {
+    "pid": 62001,
+    "name": "zsh",
+    "match": false
+  },
+  {
+    "pid": 62092,
+    "name": "claude.exe",
+    "match": true,
+    "session": {
+      "Kind": "claude",
+      "PID": 62092,
+      "StartMS": 1796140800000,
+      "Headless": false,
+      "SessionID": "3f2c9e4a-1b7d-4c55-9a10-5d2e8f6b7c01",
+      "Title": "Fix the parser",
+      "Status": "busy",
+      "Version": "2.1.333",
+      "Model": "model-b",
+      "Cwd": "/Users/dev/a/.wt/b_c",
+      "Ref": ".claude/projects/-Users-dev-a--wt-b-c/3f2c9e4a-1b7d-4c55-9a10-5d2e8f6b7c01.jsonl"
+    },
+    "detail": {
+      "Kind": "claude",
+      "PID": 62092,
+      "StartMS": 1796140800000,
+      "Headless": false,
+      "SessionID": "3f2c9e4a-1b7d-4c55-9a10-5d2e8f6b7c01",
+      "Title": "Fix the parser",
+      "Status": "busy",
+      "Version": "2.1.333",
+      "Model": "model-b",
+      "Cwd": "/Users/dev/a/.wt/b_c",
+      "Ref": ".claude/projects/-Users-dev-a--wt-b-c/3f2c9e4a-1b7d-4c55-9a10-5d2e8f6b7c01.jsonl"
+    }
+  },
+  {
+    "pid": 62150,
+    "name": "node",
+    "match": false
+  },
+  {
+    "pid": 62200,
+    "name": "node",
+    "match": true,
+    "session": {
+      "Kind": "claude",
+      "PID": 62200,
+      "StartMS": 1796140800000,
+      "Headless": true,
+      "SessionID": "",
+      "Title": "",
+      "Status": "",
+      "Version": "",
+      "Model": "",
+      "Cwd": "/Users/dev/a",
+      "Ref": ""
+    },
+    "detail": {
+      "Kind": "claude",
+      "PID": 62200,
+      "StartMS": 1796140800000,
+      "Headless": true,
+      "SessionID": "",
+      "Title": "",
+      "Status": "",
+      "Version": "",
+      "Model": "",
+      "Cwd": "/Users/dev/a",
+      "Ref": ""
+    }
+  },
+  {
+    "pid": 62300,
+    "name": "claude-helper",
+    "match": false
+  }
+]

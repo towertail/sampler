@@ -1,0 +1,56 @@
+{
+  "now": "2026-12-01T18:00:00Z",
+  "mtime": "2026-12-01T17:30:00Z",
+  "procs": [
+    {
+      "pid": 70001,
+      "ppid": 1,
+      "name": "zsh",
+      "start_ms": 1796140800000,
+      "uid": 501,
+      "args": [
+        "zsh"
+      ]
+    },
+    {
+      "pid": 70010,
+      "ppid": 70001,
+      "name": "codex",
+      "start_ms": 1796140800000,
+      "uid": 501,
+      "args": [
+        "codex",
+        "-c",
+        "k=v",
+        "-m",
+        "gpt-5"
+      ],
+      "cwd": "/Users/dev/cx"
+    },
+    {
+      "pid": 70020,
+      "ppid": 70001,
+      "name": "node",
+      "start_ms": 1796140800000,
+      "uid": 501,
+      "args": [
+        "node",
+        "/usr/lib/node_modules/@openai/codex/bin/codex.js",
+        "exec",
+        "do it"
+      ],
+      "cwd": "/Users/dev/other"
+    },
+    {
+      "pid": 70030,
+      "ppid": 70001,
+      "name": "node",
+      "start_ms": 1796140800000,
+      "uid": 501,
+      "args": [
+        "node",
+        "app.js"
+      ]
+    }
+  ]
+}

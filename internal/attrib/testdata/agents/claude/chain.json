@@ -1,0 +1,62 @@
+{
+  "now": "2026-12-01T18:00:00Z",
+  "mtime": "2026-12-01T17:30:00Z",
+  "procs": [
+    {
+      "pid": 62001,
+      "ppid": 1,
+      "name": "zsh",
+      "start_ms": 1796140800000,
+      "uid": 501,
+      "args": [
+        "zsh"
+      ]
+    },
+    {
+      "pid": 62092,
+      "ppid": 62001,
+      "name": "claude.exe",
+      "start_ms": 1796140800000,
+      "uid": 501,
+      "args": [
+        "claude"
+      ],
+      "cwd": "/Users/dev/a/.wt/b_c"
+    },
+    {
+      "pid": 62150,
+      "ppid": 62092,
+      "name": "node",
+      "start_ms": 1796140800000,
+      "uid": 501,
+      "args": [
+        "node",
+        "server.js"
+      ]
+    },
+    {
+      "pid": 62200,
+      "ppid": 62001,
+      "name": "node",
+      "start_ms": 1796140800000,
+      "uid": 501,
+      "args": [
+        "node",
+        "/opt/lib/node_modules/@anthropic-ai/claude-code/cli.js",
+        "-p",
+        "go"
+      ],
+      "cwd": "/Users/dev/a"
+    },
+    {
+      "pid": 62300,
+      "ppid": 62001,
+      "name": "claude-helper",
+      "start_ms": 1796140800000,
+      "uid": 501,
+      "args": [
+        "claude-helper"
+      ]
+    }
+  ]
+}

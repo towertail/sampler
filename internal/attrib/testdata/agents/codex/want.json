@@ -1,0 +1,74 @@
+[
+  {
+    "pid": 70001,
+    "name": "zsh",
+    "match": false
+  },
+  {
+    "pid": 70010,
+    "name": "codex",
+    "match": true,
+    "session": {
+      "Kind": "codex",
+      "PID": 70010,
+      "StartMS": 1796140800000,
+      "Headless": false,
+      "SessionID": "",
+      "Title": "",
+      "Status": "",
+      "Version": "",
+      "Model": "gpt-5",
+      "Cwd": "/Users/dev/cx",
+      "Ref": ""
+    },
+    "detail": {
+      "Kind": "codex",
+      "PID": 70010,
+      "StartMS": 1796140800000,
+      "Headless": false,
+      "SessionID": "01a23340-67e7-79a2-9064-bdba3dd59766",
+      "Title": "Add a retry to the uploader",
+      "Status": "",
+      "Version": "0.172.0",
+      "Model": "gpt-5",
+      "Cwd": "/Users/dev/cx",
+      "Ref": ".codex/sessions/2026/12/01/rollout-2026-12-01T16-05-00-01a23340-67e7-79a2-9064-bdba3dd59766.jsonl"
+    }
+  },
+  {
+    "pid": 70020,
+    "name": "node",
+    "match": true,
+    "session": {
+      "Kind": "codex",
+      "PID": 70020,
+      "StartMS": 1796140800000,
+      "Headless": true,
+      "SessionID": "",
+      "Title": "",
+      "Status": "",
+      "Version": "",
+      "Model": "",
+      "Cwd": "/Users/dev/other",
+      "Ref": ""
+    },
+    "detail": {
+      "Kind": "codex",
+      "PID": 70020,
+      "StartMS": 1796140800000,
+      "Headless": true,
+      "SessionID": "",
+      "Title": "",
+      "Status": "",
+      "Version": "",
+      "Model": "",
+      "Cwd": "/Users/dev/other",
+      "Ref": ""
+    }
+  },
+  {
+    "pid": 70030,
+    "name": "node",
+    "match": false
+  }
+]

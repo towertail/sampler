@@ -1,0 +1,71 @@
+{
+  "now": "2026-12-01T18:00:00Z",
+  "mtime": "2026-12-01T17:30:00Z",
+  "procs": [
+    {
+      "pid": 73001,
+      "ppid": 1,
+      "name": "zsh",
+      "start_ms": 1796140800000,
+      "uid": 501,
+      "args": [
+        "zsh"
+      ]
+    },
+    {
+      "pid": 73010,
+      "ppid": 73001,
+      "name": "aider.exe",
+      "start_ms": 1796140800000,
+      "uid": 501,
+      "args": [
+        "aider.exe"
+      ]
+    },
+    {
+      "pid": 73020,
+      "ppid": 73001,
+      "name": "goose",
+      "start_ms": 1796140800000,
+      "uid": 501,
+      "args": [
+        "goose",
+        "run",
+        "-t",
+        "x"
+      ]
+    },
+    {
+      "pid": 73030,
+      "ppid": 73001,
+      "name": "cursor-agent",
+      "start_ms": 1796140800000,
+      "uid": 501,
+      "args": [
+        "cursor-agent",
+        "--print",
+        "x"
+      ]
+    },
+    {
+      "pid": 73040,
+      "ppid": 73001,
+      "name": "amp",
+      "start_ms": 1796140800000,
+      "uid": 501,
+      "args": [
+        "amp"
+      ]
+    },
+    {
+      "pid": 73050,
+      "ppid": 73001,
+      "name": "ampere",
+      "start_ms": 1796140800000,
+      "uid": 501,
+      "args": [
+        "ampere"
+      ]
+    }
+  ]
+}

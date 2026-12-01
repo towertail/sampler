@@ -1,0 +1,54 @@
+{
+  "now": "2026-12-01T18:00:00Z",
+  "mtime": "2026-12-01T17:30:00Z",
+  "procs": [
+    {
+      "pid": 72001,
+      "ppid": 1,
+      "name": "zsh",
+      "start_ms": 1796140800000,
+      "uid": 501,
+      "args": [
+        "zsh"
+      ]
+    },
+    {
+      "pid": 72010,
+      "ppid": 72001,
+      "name": "gemini",
+      "start_ms": 1796140800000,
+      "uid": 501,
+      "args": [
+        "gemini",
+        "--model",
+        "gemini-pro"
+      ],
+      "cwd": "/Users/dev/gem"
+    },
+    {
+      "pid": 72020,
+      "ppid": 72001,
+      "name": "node",
+      "start_ms": 1796140800000,
+      "uid": 501,
+      "args": [
+        "node",
+        "/usr/lib/node_modules/@google/gemini-cli/dist/index.js",
+        "-p",
+        "hi"
+      ],
+      "cwd": "/Users/dev/nohome"
+    },
+    {
+      "pid": 72030,
+      "ppid": 72001,
+      "name": "node",
+      "start_ms": 1796140800000,
+      "uid": 501,
+      "args": [
+        "node",
+        "server.js"
+      ]
+    }
+  ]
+}

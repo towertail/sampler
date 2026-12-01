@@ -1,0 +1,12 @@
+{
+  "pid": 62092,
+  "sessionId": "3f2c9e4a-1b7d-4c55-9a10-5d2e8f6b7c01",
+  "cwd": "/Users/dev/a/.wt/b_c",
+  "startedAt": 1796140801200,
+  "procStart": "Tue Dec  1 16:00:00 2026",
+  "version": "2.1.333",
+  "kind": "interactive",
+  "entrypoint": "cli",
+  "name": "b-c-1a",
+  "status": "busy"
+}

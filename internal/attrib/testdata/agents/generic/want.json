@@ -1,0 +1,136 @@
+[
+  {
+    "pid": 73001,
+    "name": "zsh",
+    "match": false
+  },
+  {
+    "pid": 73010,
+    "name": "aider.exe",
+    "match": true,
+    "session": {
+      "Kind": "aider",
+      "PID": 73010,
+      "StartMS": 1796140800000,
+      "Headless": false,
+      "SessionID": "",
+      "Title": "",
+      "Status": "",
+      "Version": "",
+      "Model": "",
+      "Cwd": "",
+      "Ref": ""
+    },
+    "detail": {
+      "Kind": "aider",
+      "PID": 73010,
+      "StartMS": 1796140800000,
+      "Headless": false,
+      "SessionID": "",
+      "Title": "",
+      "Status": "",
+      "Version": "",
+      "Model": "",
+      "Cwd": "",
+      "Ref": ""
+    }
+  },
+  {
+    "pid": 73020,
+    "name": "goose",
+    "match": true,
+    "session": {
+      "Kind": "goose",
+      "PID": 73020,
+      "StartMS": 1796140800000,
+      "Headless": true,
+      "SessionID": "",
+      "Title": "",
+      "Status": "",
+      "Version": "",
+      "Model": "",
+      "Cwd": "",
+      "Ref": ""
+    },
+    "detail": {
+      "Kind": "goose",
+      "PID": 73020,
+      "StartMS": 1796140800000,
+      "Headless": true,
+      "SessionID": "",
+      "Title": "",
+      "Status": "",
+      "Version": "",
+      "Model": "",
+      "Cwd": "",
+      "Ref": ""
+    }
+  },
+  {
+    "pid": 73030,
+    "name": "cursor-agent",
+    "match": true,
+    "session": {
+      "Kind": "cursor-agent",
+      "PID": 73030,
+      "StartMS": 1796140800000,
+      "Headless": true,
+      "SessionID": "",
+      "Title": "",
+      "Status": "",
+      "Version": "",
+      "Model": "",
+      "Cwd": "",
+      "Ref": ""
+    },
+    "detail": {
+      "Kind": "cursor-agent",
+      "PID": 73030,
+      "StartMS": 1796140800000,
+      "Headless": true,
+      "SessionID": "",
+      "Title": "",
+      "Status": "",
+      "Version": "",
+      "Model": "",
+      "Cwd": "",
+      "Ref": ""
+    }
+  },
+  {
+    "pid": 73040,
+    "name": "amp",
+    "match": true,
+    "session": {
+      "Kind": "amp",
+      "PID": 73040,
+      "StartMS": 1796140800000,
+      "Headless": false,
+      "SessionID": "",
+      "Title": "",
+      "Status": "",
+      "Version": "",
+      "Model": "",
+      "Cwd": "",
+      "Ref": ""
+    },
+    "detail": {
+      "Kind": "amp",
+      "PID": 73040,
+      "StartMS": 1796140800000,
+      "Headless": false,
+      "SessionID": "",
+      "Title": "",
+      "Status": "",
+      "Version": "",
+      "Model": "",
+      "Cwd": "",
+      "Ref": ""
+    }
+  },
+  {
+    "pid": 73050,
+    "name": "ampere",
+    "match": false
+  }
+]

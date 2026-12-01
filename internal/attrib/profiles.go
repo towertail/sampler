@@ -11,7 +11,26 @@ type Sys struct {
 
 // DefaultProfiles returns all profiles in match order.
 func DefaultProfiles(sys Sys) ([]AgentProfile, []DriverProfile) {
-	agents := []AgentProfile{NewGeneric(nil)}
+	agents := []AgentProfile{
+		NewClaude(sys.Home),
+		NewCodex(sys.Home),
+		NewOpenCode(sys.Home),
+		NewGemini(sys.Home),
+		NewGeneric(nil),
+	}
 	drivers := []DriverProfile{NewShell(), NewDetached()}
 	return agents, drivers
+}
+
+// noHome is the home folder of a host with no home access. It is empty.
+type noHome struct{}
+
+func (noHome) Open(string) (fs.File, error) { return nil, fs.ErrNotExist }
+
+// orNoHome returns home, or an empty folder when home is nil.
+func orNoHome(home fs.FS) fs.FS {
+	if home == nil {
+		return noHome{}
+	}
+	return home
 }

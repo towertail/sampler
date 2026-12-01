@@ -1,0 +1,52 @@
+{
+  "now": "2026-12-01T18:00:00Z",
+  "mtime": "2026-12-01T17:30:00Z",
+  "procs": [
+    {
+      "pid": 71001,
+      "ppid": 1,
+      "name": "zsh",
+      "start_ms": 1796140800000,
+      "uid": 501,
+      "args": [
+        "zsh"
+      ]
+    },
+    {
+      "pid": 71010,
+      "ppid": 71001,
+      "name": "opencode",
+      "start_ms": 1796140800000,
+      "uid": 501,
+      "args": [
+        "opencode",
+        "-m",
+        "prov/model-x"
+      ],
+      "cwd": "/Users/dev/oc"
+    },
+    {
+      "pid": 71020,
+      "ppid": 71001,
+      "name": "opencode",
+      "start_ms": 1796140800000,
+      "uid": 501,
+      "args": [
+        "opencode",
+        "run",
+        "fix it"
+      ],
+      "cwd": "/Users/dev/none"
+    },
+    {
+      "pid": 71030,
+      "ppid": 71001,
+      "name": "opencode-helper",
+      "start_ms": 1796140800000,
+      "uid": 501,
+      "args": [
+        "opencode-helper"
+      ]
+    }
+  ]
+}
