@@ -16,6 +16,9 @@ var shellNames = map[string]bool{
 	"tcsh": true, "nu": true, "pwsh": true, "powershell": true, "cmd": true,
 }
 
+// shellGOOS is the OS of the shell rule. Tests set it.
+var shellGOOS = runtime.GOOS
+
 type shell struct{}
 
 // NewShell returns the driver for an interactive shell. It has rank 20.
@@ -31,7 +34,7 @@ func (shell) Match(p Proc, _ Env) (Layer, bool) {
 	if !shellNames[name] {
 		return Layer{}, false
 	}
-	if runtime.GOOS != "windows" && p.TTY == "" {
+	if shellGOOS != "windows" && p.TTY == "" {
 		return Layer{}, false
 	}
 	ctx := map[string]string{"shell": name}

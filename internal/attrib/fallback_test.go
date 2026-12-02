@@ -50,3 +50,15 @@ func TestTerminalSkipsOwnedValues(t *testing.T) {
 		}
 	}
 }
+
+func TestShellNeedsNoTTYOnWindows(t *testing.T) {
+	shellGOOS = "windows"
+	t.Cleanup(func() { shellGOOS = "linux" })
+	ds := chainDrivers(t, []tp{
+		{pid: 100, ppid: 1, name: "pwsh"},
+		{pid: 900, ppid: 100, name: "claude"},
+	}, Sys{})
+	if !slices.Equal(driverKinds(ds), []string{"shell"}) {
+		t.Errorf("stack = %v, want shell", driverKinds(ds))
+	}
+}

@@ -1,2 +1,3 @@
 testdata/*.ndjson -text
 testdata/*.json -text
+**/testdata/** -text
