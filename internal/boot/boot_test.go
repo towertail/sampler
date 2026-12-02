@@ -105,6 +105,7 @@ func TestRenderPlistStartForeground(t *testing.T) {
 		"<string>/h/bin/towertail-sampler</string>\n\t\t<string>start</string>\n\t\t<string>--foreground</string>",
 		"<key>RunAtLoad</key>\n\t<true/>",
 		"<key>SuccessfulExit</key>\n\t\t<false/>",
+		"<key>ProcessType</key>\n\t<string>Interactive</string>",
 	} {
 		if !strings.Contains(p, want) {
 			t.Errorf("plist has no %q:\n%s", want, p)
@@ -376,6 +377,74 @@ func TestEnableDarwinBootstrapFails(t *testing.T) {
 	}
 	if _, err := os.Stat(e.plistPath()); !errors.Is(err, os.ErrNotExist) {
 		t.Error("plist stays after a failed bootstrap")
+	}
+}
+
+// writePlist puts a plist with text in the agent folder.
+func writePlist(t *testing.T, e *Entry, text string) {
+	t.Helper()
+	if err := os.MkdirAll(e.agentDir, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(e.plistPath(), []byte(text), 0o644); err != nil {
+		t.Fatal(err)
+	}
+}
+
+func TestStartServiceDarwinKickstarts(t *testing.T) {
+	f := &fakeRunner{}
+	e := newTestEntry(t, "darwin", f)
+	writePlist(t, e, renderPlist(e.home.Bin()))
+	if err := e.StartService(context.Background()); err != nil {
+		t.Fatal(err)
+	}
+	if !f.called("launchctl kickstart gui/501/"+label) || f.called("launchctl bootout") || f.called("launchctl bootstrap") {
+		t.Errorf("calls = %q", f.calls)
+	}
+}
+
+func TestStartServiceDarwinRewritesOldPlist(t *testing.T) {
+	old := bootoutWait
+	bootoutWait = 0
+	t.Cleanup(func() { bootoutWait = old })
+	f := &fakeRunner{}
+	e := newTestEntry(t, "darwin", f)
+	writePlist(t, e, "old")
+	if err := e.StartService(context.Background()); err != nil {
+		t.Fatal(err)
+	}
+	if b, _ := os.ReadFile(e.plistPath()); string(b) != renderPlist(e.home.Bin()) {
+		t.Errorf("plist:\n%s", b)
+	}
+	if !f.called("launchctl bootout gui/501/"+label) || !f.called("launchctl kickstart gui/501/"+label) {
+		t.Errorf("calls = %q", f.calls)
+	}
+}
+
+func TestStartServiceDarwinNotLoaded(t *testing.T) {
+	f := &fakeRunner{fail: map[string]error{"launchctl print": codeErr(113)}}
+	e := newTestEntry(t, "darwin", f)
+	writePlist(t, e, renderPlist(e.home.Bin()))
+	if err := e.StartService(context.Background()); err == nil {
+		t.Fatal("want an error")
+	}
+	if !f.called("launchctl bootstrap gui/501 "+e.plistPath()) || f.called("launchctl kickstart") {
+		t.Errorf("calls = %q", f.calls)
+	}
+}
+
+func TestStartServiceDarwinNoPlist(t *testing.T) {
+	e := newTestEntry(t, "darwin", &fakeRunner{})
+	if err := e.StartService(context.Background()); !errors.Is(err, os.ErrNotExist) {
+		t.Fatalf("err = %v", err)
+	}
+}
+
+func TestStartServiceLinux(t *testing.T) {
+	f := &fakeRunner{}
+	e := newTestEntry(t, "linux", f)
+	if err := e.StartService(context.Background()); err != nil || !f.called("systemctl --user start "+unitName) {
+		t.Fatalf("err = %v, calls = %q", err, f.calls)
 	}
 }
 

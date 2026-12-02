@@ -214,8 +214,11 @@ func ensureBoot(ctx context.Context, c *cli.Command, h daemon.Home, b bootManage
 		err error
 	)
 	switch {
-	case want == "none" && have && c.IsSet("boot"):
-		err = b.Disable(ctx)
+	case want == "none" && c.IsSet("boot") && cfg.Boot != "none":
+		// Save none also with no entry, so that a later start does not set auto.
+		if have {
+			err = b.Disable(ctx)
+		}
 		got = "none"
 	case want != "none" && (!have || want != "auto" && want != cfg.Boot):
 		got, err = b.Enable(ctx, want)
@@ -238,7 +241,8 @@ func startBackground(ctx context.Context, c *cli.Command, h daemon.Home, b bootM
 		fmt.Fprintf(c.Root().Writer, "already running, pid %d\n", pid)
 		return nil
 	}
-	if strings.Contains(cfg.Boot, "linger") {
+	// The service runs the sampler with the limits of its entry, for example ProcessType on macOS.
+	if strings.Contains(cfg.Boot, "linger") || strings.Contains(cfg.Boot, "launchagent") {
 		err := b.StartService(ctx)
 		if err == nil {
 			var pid int
@@ -247,7 +251,7 @@ func startBackground(ctx context.Context, c *cli.Command, h daemon.Home, b bootM
 				return nil
 			}
 		}
-		fmt.Fprintf(c.Root().ErrWriter, "warning: systemd start: %v\n", err)
+		fmt.Fprintf(c.Root().ErrWriter, "warning: service start: %v\n", err)
 	}
 	exe, err := os.Executable()
 	if err != nil {

@@ -323,6 +323,26 @@ func TestStartBootFailureWarns(t *testing.T) {
 	}
 }
 
+func TestStartBootNoneSavedWithNoEntry(t *testing.T) {
+	fb := &fakeBoot{}
+	setBoot(t, fb)
+	fakeDetach(t, 5)
+	setStdin(t, strings.NewReader("tok\n"))
+	dir := newHomeDir(t)
+	if code, _, stderr := runArgs("start", "--endpoint", "https://x.test", "--token-file", "-", "--boot", "none", "--home", dir); code != 0 {
+		t.Fatalf("code = %d, stderr = %q", code, stderr)
+	}
+	if cfg, _ := daemon.NewHome(dir).LoadConfig(); cfg.Boot != "none" {
+		t.Fatalf("saved boot = %q", cfg.Boot)
+	}
+	if code, _, stderr := runArgs("start", "--home", dir); code != 0 {
+		t.Fatalf("code = %d, stderr = %q", code, stderr)
+	}
+	if fb.disabled != 0 || len(fb.enabled) != 0 {
+		t.Fatalf("disabled = %d, enabled = %v", fb.disabled, fb.enabled)
+	}
+}
+
 func TestStartBootNoneDisablesEntry(t *testing.T) {
 	fb := &fakeBoot{}
 	setBoot(t, fb)
@@ -351,6 +371,23 @@ func TestStartLingerUsesSystemd(t *testing.T) {
 	_ = h.SaveConfig(daemon.StartConfig{Endpoint: "https://x.test", Boot: "linger"})
 	_ = h.SaveToken("tok")
 	// No process takes the lock, so the wait fails and the start falls back to detach.
+	old := startWait
+	startWait = 50 * time.Millisecond
+	t.Cleanup(func() { startWait = old })
+	code, stdout, stderr := runArgs("start", "--home", dir)
+	if code != 0 || len(fb.serviceUsed) != 1 || fb.serviceUsed[0] != "start" || len(*calls) != 1 {
+		t.Fatalf("code = %d, stdout = %q, stderr = %q, service = %v", code, stdout, stderr, fb.serviceUsed)
+	}
+}
+
+func TestStartLaunchAgentUsesService(t *testing.T) {
+	fb := &fakeBoot{}
+	setBoot(t, fb)
+	calls := fakeDetach(t, 5)
+	dir := newHomeDir(t)
+	h := daemon.NewHome(dir)
+	_ = h.SaveConfig(daemon.StartConfig{Endpoint: "https://x.test", Boot: "launchagent+cron"})
+	_ = h.SaveToken("tok")
 	old := startWait
 	startWait = 50 * time.Millisecond
 	t.Cleanup(func() { startWait = old })
@@ -596,6 +633,9 @@ func TestStartDetachReal(t *testing.T) {
 		t.Skip("starts a process")
 	}
 	t.Setenv(asSampler, "1")
+	// The child process uses the real reboot entry. Keep it away from the user's LaunchAgents and units.
+	t.Setenv("HOME", t.TempDir())
+	t.Setenv("XDG_CONFIG_HOME", "")
 	setBoot(t, &fakeBoot{detect: "none"})
 	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		w.WriteHeader(http.StatusAccepted)

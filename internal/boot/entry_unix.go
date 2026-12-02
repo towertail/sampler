@@ -12,6 +12,7 @@ import (
 	"os/exec"
 	"path/filepath"
 	"strings"
+	"time"
 )
 
 const (
@@ -20,6 +21,9 @@ const (
 	// marker ends each crontab line of the sampler.
 	marker = "# towertail-sampler"
 )
+
+// bootoutWait is the longest wait for launchd to unload the agent.
+var bootoutWait = 2 * time.Second
 
 func (e *Entry) unitPath() string  { return filepath.Join(e.unitDir, unitName) }
 func (e *Entry) plistPath() string { return filepath.Join(e.agentDir, label+".plist") }
@@ -65,6 +69,8 @@ func renderPlist(bin string) string {
 	</dict>
 	<key>ThrottleInterval</key>
 	<integer>10</integer>
+	<key>ProcessType</key>
+	<string>Interactive</string>
 </dict>
 </plist>
 `
@@ -208,16 +214,21 @@ func (e *Entry) enableLaunchAgent(ctx context.Context) error {
 	if err := os.WriteFile(plist, []byte(renderPlist(e.home.Bin())), 0o644); err != nil {
 		return err
 	}
+	if err := e.load(ctx, plist); err != nil && e.domain(ctx) == "" {
+		_ = os.Remove(plist)
+		return err
+	}
+	return nil
+}
+
+// load bootstraps the agent in the GUI domain, else in the user domain.
+func (e *Entry) load(ctx context.Context, plist string) error {
 	err := e.bootstrap(ctx, "gui", plist)
 	// 125 and 5: the Mac has no GUI session (no user is logged in).
 	if c := exitCode(err); err != nil && (c == 125 || c == 5) {
 		err = e.bootstrap(ctx, "user", plist)
 	}
-	if err != nil && !e.loaded(ctx) {
-		_ = os.Remove(plist)
-		return err
-	}
-	return nil
+	return err
 }
 
 func (e *Entry) bootstrap(ctx context.Context, domain, plist string) error {
@@ -225,16 +236,18 @@ func (e *Entry) bootstrap(ctx context.Context, domain, plist string) error {
 	return err
 }
 
-// loaded tells if launchd knows the agent in the GUI or user domain.
-func (e *Entry) loaded(ctx context.Context) bool {
-	for _, domain := range []string{"gui", "user"} {
-		target := fmt.Sprintf("%s/%d/%s", domain, e.uid, label)
-		if _, err := e.run.Run(ctx, "launchctl", []string{"print", target}, nil); err == nil {
-			return true
+// domain returns the launchd domain that has the agent: gui or user. It
+// is empty when launchd does not know the agent.
+func (e *Entry) domain(ctx context.Context) string {
+	for _, d := range []string{"gui", "user"} {
+		if _, err := e.run.Run(ctx, "launchctl", []string{"print", e.target(d)}, nil); err == nil {
+			return d
 		}
 	}
-	return false
+	return ""
 }
+
+func (e *Entry) target(domain string) string { return fmt.Sprintf("%s/%d/%s", domain, e.uid, label) }
 
 // readCrontab returns the crontab. No crontab is an empty string.
 func (e *Entry) readCrontab(ctx context.Context) (string, error) {
@@ -295,7 +308,7 @@ func (e *Entry) Detect(ctx context.Context) string {
 	if old, err := e.readCrontab(ctx); err == nil {
 		cron = strings.Contains(old, marker)
 	}
-	if fileExists(e.plistPath()) && e.loaded(ctx) {
+	if fileExists(e.plistPath()) && e.domain(ctx) != "" {
 		if cron {
 			return "launchagent+cron"
 		}
@@ -318,9 +331,44 @@ func fileExists(p string) bool {
 	return err == nil
 }
 
-// StartService starts the systemd unit in the user manager.
+// StartService starts the sampler through its service: the systemd unit
+// on Linux, the LaunchAgent on macOS.
 func (e *Entry) StartService(ctx context.Context) error {
+	if e.goos == "darwin" {
+		return e.startAgent(ctx)
+	}
 	return e.systemctl(ctx, "start", unitName)
+}
+
+// startAgent loads the agent and starts it. It writes an old plist again
+// first, so that the agent gets the keys of this version. Bootout stops
+// the job, so the caller makes sure that no sampler runs.
+func (e *Entry) startAgent(ctx context.Context) error {
+	plist := e.plistPath()
+	old, err := os.ReadFile(plist)
+	if err != nil {
+		return err
+	}
+	if want := renderPlist(e.home.Bin()); string(old) != want {
+		if d := e.domain(ctx); d != "" {
+			_, _ = e.run.Run(ctx, "launchctl", []string{"bootout", e.target(d)}, nil)
+			for end := time.Now().Add(bootoutWait); e.domain(ctx) != "" && time.Now().Before(end); {
+				time.Sleep(100 * time.Millisecond)
+			}
+		}
+		if err := os.WriteFile(plist, []byte(want), 0o644); err != nil {
+			return err
+		}
+	}
+	d := e.domain(ctx)
+	if d == "" {
+		err := e.load(ctx, plist)
+		if d = e.domain(ctx); d == "" {
+			return errors.Join(errors.New("launchd does not know the agent"), err)
+		}
+	}
+	_, err = e.run.Run(ctx, "launchctl", []string{"kickstart", e.target(d)}, nil)
+	return err
 }
 
 // StopService stops the systemd unit.
