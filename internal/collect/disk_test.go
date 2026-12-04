@@ -3,6 +3,7 @@ package collect
 import (
 	"errors"
 	"strings"
+	"sync"
 	"sync/atomic"
 	"testing"
 	"time"
@@ -19,8 +20,7 @@ func TestDiskFiltering(t *testing.T) {
 		t.Fatalf("expected at least one disk on dev machine")
 	}
 	for _, d := range ds {
-		fs := strings.ToLower(d.Fs)
-		if excludedFS[fs] {
+		if classify(disk.PartitionStat{Fstype: d.Fs}) != mountLocal {
 			t.Errorf("excluded fs leaked into output: %+v", d)
 		}
 		if d.Total <= 0 {
@@ -107,7 +107,19 @@ func TestSkipPartition(t *testing.T) {
 		{"orbstack virtiofs", disk.PartitionStat{Device: "OrbStack://mac", Mountpoint: "/mnt/mac", Fstype: "virtiofs", Opts: []string{"rw"}}, true},
 		{"nfs automounted", disk.PartitionStat{Device: "nas:/export", Mountpoint: "/net/nas", Fstype: "nfs", Opts: []string{"rw", "automounted"}}, true},
 		{"NFS nobrowse", disk.PartitionStat{Device: "nas:/export", Mountpoint: "/net/nas", Fstype: "NFS", Opts: []string{"rw", "nobrowse"}}, true},
-		{"nfs rw", disk.PartitionStat{Device: "nas:/export", Mountpoint: "/Volumes/nas", Fstype: "nfs", Opts: []string{"rw"}}, false},
+		{"nfs rw", disk.PartitionStat{Device: "nas:/export", Mountpoint: "/Volumes/nas", Fstype: "nfs", Opts: []string{"rw"}}, true},
+		{"nfs4", disk.PartitionStat{Device: "nas:/export", Mountpoint: "/mnt/nas", Fstype: "nfs4", Opts: []string{"rw"}}, true},
+		{"smbfs", disk.PartitionStat{Device: "//u@nas/share", Mountpoint: "/Volumes/share", Fstype: "smbfs", Opts: []string{"rw"}}, true},
+		{"afpfs", disk.PartitionStat{Device: "afp_0", Mountpoint: "/Volumes/afp", Fstype: "afpfs", Opts: []string{"rw"}}, true},
+		{"webdav", disk.PartitionStat{Device: "https://x", Mountpoint: "/Volumes/dav", Fstype: "webdav", Opts: []string{"rw"}}, true},
+		{"macfuse", disk.PartitionStat{Device: "macfuse@0", Mountpoint: "/Volumes/fuse", Fstype: "macfuse", Opts: []string{"rw"}}, true},
+		{"fuse.sshfs", disk.PartitionStat{Device: "u@h:/", Mountpoint: "/mnt/ssh", Fstype: "fuse.sshfs", Opts: []string{"rw"}}, true},
+		{"fuseblk kept", disk.PartitionStat{Device: "/dev/sdb1", Mountpoint: "/mnt/ntfs", Fstype: "fuseblk", Opts: []string{"rw"}}, false},
+		{"mergerfs kept", disk.PartitionStat{Device: "mergerfs", Mountpoint: "/mnt/pool", Fstype: "fuse.mergerfs", Opts: []string{"rw"}}, false},
+		{"devfs", disk.PartitionStat{Device: "devfs", Mountpoint: "/dev", Fstype: "devfs", Opts: []string{"rw"}}, true},
+		{"autofs", disk.PartitionStat{Device: "map auto_home", Mountpoint: "/System/Volumes/Data/home", Fstype: "autofs", Opts: []string{"rw"}}, true},
+		{"ext4", disk.PartitionStat{Device: "/dev/sda1", Mountpoint: "/", Fstype: "ext4", Opts: []string{"rw"}}, false},
+		{"apfs root", disk.PartitionStat{Device: "/dev/disk3s1s1", Mountpoint: "/", Fstype: "apfs", Opts: []string{"rw"}}, false},
 		{"apfs nobrowse", disk.PartitionStat{Device: "/dev/disk3s5", Mountpoint: "/Volumes/Backup", Fstype: "apfs", Opts: []string{"rw", "nobrowse"}}, false},
 		{"apfs ro root", disk.PartitionStat{Device: "/dev/disk3s1s1", Mountpoint: "/", Fstype: "apfs", Opts: []string{"ro"}}, false},
 		{"tmpfs", disk.PartitionStat{Device: "tmpfs", Mountpoint: "/run", Fstype: "tmpfs", Opts: []string{"rw"}}, true},
@@ -231,5 +243,58 @@ func TestCollectDisksBudget(t *testing.T) {
 	last := errs[len(errs)-1]
 	if !strings.Contains(last, "time limit 100ms reached, 4 mounts not read") {
 		t.Errorf("errs = %v", errs)
+	}
+}
+
+func apfs(dev, mount string) disk.PartitionStat {
+	return disk.PartitionStat{Device: dev, Mountpoint: mount, Fstype: "apfs", Opts: []string{"rw"}}
+}
+
+func TestGroupAPFS(t *testing.T) {
+	ext := disk.PartitionStat{Device: "/dev/sda1", Mountpoint: "/data", Fstype: "ext4"}
+	groups := groupAPFS([]disk.PartitionStat{
+		apfs("/dev/disk3s5", "/Volumes/Backup"),
+		ext,
+		apfs("/dev/disk3s1s1", "/"),
+		apfs("/dev/disk3s6", "/Volumes/VM"),
+		apfs("/dev/disk5s1", "/Volumes/Ext/deep"),
+		apfs("/dev/disk5s2", "/Volumes/Ext"),
+	})
+	if len(groups) != 3 {
+		t.Fatalf("groups = %+v", groups)
+	}
+	if g := groups[0]; g.main.Mountpoint != "/" || len(g.others) != 2 || g.others[0] != "/Volumes/Backup" || g.others[1] != "/Volumes/VM" {
+		t.Errorf("disk3 group = %+v", g)
+	}
+	if g := groups[1]; g.main.Mountpoint != "/data" || g.others != nil {
+		t.Errorf("ext4 group = %+v", g)
+	}
+	if g := groups[2]; g.main.Mountpoint != "/Volumes/Ext" || len(g.others) != 1 || g.others[0] != "/Volumes/Ext/deep" {
+		t.Errorf("disk5 group = %+v", g)
+	}
+}
+
+func TestCollectDisksStatfsOncePerGroup(t *testing.T) {
+	var mu sync.Mutex
+	var paths []string
+	fake := func(path string) (*disk.UsageStat, error) {
+		mu.Lock()
+		paths = append(paths, path)
+		mu.Unlock()
+		return okStatfs(path)
+	}
+	out, errs := collectDisks([]disk.PartitionStat{
+		apfs("/dev/disk3s1s1", "/"),
+		apfs("/dev/disk3s5", "/Volumes/Backup"),
+		apfs("/dev/disk3s6", "/Volumes/VM"),
+	}, fake, 10*time.Second)
+	if len(errs) != 0 {
+		t.Fatalf("errs = %v", errs)
+	}
+	if len(paths) != 1 || paths[0] != "/" {
+		t.Errorf("statfs paths = %v, want [/]", paths)
+	}
+	if len(out) != 1 || out[0].Mount != "/" || len(out[0].Volumes) != 2 {
+		t.Errorf("out = %+v", out)
 	}
 }

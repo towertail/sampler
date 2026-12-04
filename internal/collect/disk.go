@@ -13,9 +13,25 @@ import (
 	"github.com/towertail/sampler/pkg/schema"
 )
 
-// fstypes we never want to report — synthetic, ephemeral, or not meaningful
-// to the user looking at "disk usage."
-var excludedFS = map[string]bool{
+type mountClass int
+
+const (
+	mountLocal mountClass = iota
+	mountNetwork
+	mountVirtual
+)
+
+// Network filesystems. A stat on one can block for a long time. On Linux,
+// only these FUSE types count as network. fuseblk and mergerfs stay local.
+var networkFS = map[string]bool{
+	"nfs": true, "nfs4": true, "smbfs": true, "cifs": true, "smb3": true,
+	"afpfs": true, "webdav": true, "davfs": true, "9p": true, "ceph": true,
+	"glusterfs": true, "macfuse": true, "osxfuse": true,
+	"fuse.sshfs": true, "fuse.rclone": true, "fuse.s3fs": true,
+}
+
+// Synthetic or ephemeral filesystems. They do not mean "disk usage" to the user.
+var virtualFS = map[string]bool{
 	"tmpfs":         true,
 	"devfs":         true,
 	"devtmpfs":      true,
@@ -42,13 +58,28 @@ var excludedFS = map[string]bool{
 	"hugetlbfs":     true,
 }
 
+// classify tells if a mount is local, on the network, or virtual.
+func classify(p disk.PartitionStat) mountClass {
+	fs := strings.ToLower(p.Fstype)
+	switch {
+	case networkFS[fs]:
+		return mountNetwork
+	// OrbStack mounts one NFS share for each Docker volume and image.
+	case strings.HasPrefix(p.Device, "OrbStack:"):
+		return mountNetwork
+	case virtualFS[fs]:
+		return mountVirtual
+	}
+	return mountLocal
+}
+
 func isReadOnly(opts []string) bool {
 	return slices.Contains(opts, "ro") || slices.Contains(opts, "read-only")
 }
 
 const (
 	statfsTimeout = 1 * time.Second
-	diskBudget    = 5 * time.Second
+	diskBudget    = 2 * time.Second
 )
 
 var (
@@ -103,15 +134,7 @@ func skipPartition(p disk.PartitionStat) bool {
 	if p.Mountpoint == "" {
 		return true
 	}
-	fs := strings.ToLower(p.Fstype)
-	if excludedFS[fs] {
-		return true
-	}
-	// OrbStack mounts one NFS share for each Docker volume and image.
-	if strings.HasPrefix(p.Device, "OrbStack:") {
-		return true
-	}
-	if fs == "nfs" && (slices.Contains(p.Opts, "automounted") || slices.Contains(p.Opts, "nobrowse")) {
+	if classify(p) != mountLocal {
 		return true
 	}
 	// Skip nullfs/snap-like overlay paths that sneak through.
@@ -141,6 +164,71 @@ func Disk() ([]schema.DiskSample, []string) {
 	return collectDisks(parts, disk.Usage, diskBudget)
 }
 
+// mountGroup is one statfs target. others holds the mount points of the
+// same APFS container: they share the space of main.
+type mountGroup struct {
+	main   disk.PartitionStat
+	others []string
+}
+
+// apfsContainer returns "disk3" for the device /dev/disk3s5, or "".
+func apfsContainer(p disk.PartitionStat) string {
+	if strings.ToLower(p.Fstype) != "apfs" {
+		return ""
+	}
+	dev, ok := strings.CutPrefix(p.Device, "/dev/disk")
+	if !ok {
+		return ""
+	}
+	n := 0
+	for n < len(dev) && dev[n] >= '0' && dev[n] <= '9' {
+		n++
+	}
+	if n == 0 {
+		return ""
+	}
+	return "disk" + dev[:n]
+}
+
+// groupAPFS groups the APFS volumes of one container. The main mount is
+// "/", else the shortest mount point. Other mounts are groups of one.
+func groupAPFS(mounts []disk.PartitionStat) []mountGroup {
+	var groups []mountGroup
+	index := map[string]int{}
+	members := map[string][]disk.PartitionStat{}
+	for _, m := range mounts {
+		key := apfsContainer(m)
+		if key == "" {
+			groups = append(groups, mountGroup{main: m})
+			continue
+		}
+		if _, ok := index[key]; !ok {
+			index[key] = len(groups)
+			groups = append(groups, mountGroup{})
+		}
+		members[key] = append(members[key], m)
+	}
+	for key, i := range index {
+		ms := members[key]
+		best := 0
+		for j, m := range ms {
+			switch {
+			case m.Mountpoint == "/":
+				best = j
+			case ms[best].Mountpoint != "/" && len(m.Mountpoint) < len(ms[best].Mountpoint):
+				best = j
+			}
+		}
+		groups[i].main = ms[best]
+		for j, m := range ms {
+			if j != best {
+				groups[i].others = append(groups[i].others, m.Mountpoint)
+			}
+		}
+	}
+	return groups
+}
+
 func collectDisks(parts []disk.PartitionStat, statfs statfsFunc, budget time.Duration) ([]schema.DiskSample, []string) {
 	var errs []string
 	out := make([]schema.DiskSample, 0, len(parts))
@@ -155,11 +243,13 @@ func collectDisks(parts []disk.PartitionStat, statfs statfsFunc, budget time.Dur
 		seen[p.Mountpoint] = true
 		mounts = append(mounts, p)
 	}
+	groups := groupAPFS(mounts)
 
-	for i, p := range mounts {
+	for i, g := range groups {
+		p := g.main
 		remaining := time.Until(deadline)
 		if remaining <= 0 {
-			errs = append(errs, fmt.Sprintf("disk: time limit %s reached, %d mounts not read", budget, len(mounts)-i))
+			errs = append(errs, fmt.Sprintf("disk: time limit %s reached, %d mounts not read", budget, len(groups)-i))
 			break
 		}
 		limit := min(statfsTimeout, remaining)
@@ -186,6 +276,7 @@ func collectDisks(parts []disk.PartitionStat, statfs statfsFunc, budget time.Dur
 			Total:       int64(u.Total),
 			InodesUsed:  iused,
 			InodesTotal: itotal,
+			Volumes:     g.others,
 		})
 	}
 	return out, errs
