@@ -35,7 +35,7 @@ Supported targets (7 triples): `linux-amd64`, `linux-arm64`, `linux-armv7`, `dar
 | push (experimental) | `towertail-sampler push --endpoint <url> --token <token>` | Send samples over HTTPS to a Towertail server. |
 | start (experimental) | `towertail-sampler start --endpoint <url> --token-file -` | Run push mode in the background and set a reboot entry. Use `stop` and `status` to manage it. |
 
-Use `--no-disk`, `--no-net`, `--no-proc`, `--no-ports` and `--no-health` to skip a collector. Use `--no-proc-cwd` to keep the working folders of processes on the host. Use `--no-agents` to skip the AI session attribution. Run `towertail-sampler --help` for all flags.
+Use `--no-disk`, `--no-net`, `--no-proc`, `--no-ports`, `--no-health` and `--no-docker` to skip a collector. Use `--no-proc-cwd` to keep the working folders of processes on the host. Use `--no-agents` to skip the AI session attribution. Run `towertail-sampler --help` for all flags.
 
 The `once`, `stream` and `self-check` modes do not make network calls.
 

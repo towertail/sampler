@@ -70,6 +70,7 @@ func startFlags() []cli.Flag {
 		&cli.BoolFlag{Name: "insecure", Usage: "accept self-signed TLS certs"},
 		&cli.BoolFlag{Name: "no-proc-cwd", Usage: "do not send the working folder and repo of processes"},
 		&cli.BoolFlag{Name: "no-agents", Usage: "do not attribute processes to AI sessions"},
+		&cli.BoolFlag{Name: "no-docker", Usage: "skip the Docker usage in the health block"},
 		&cli.StringFlag{Name: "boot", Usage: "reboot entry: auto, linger, launchagent, cron or none (default: the saved one, else auto)"},
 		&cli.BoolFlag{Name: "foreground", Usage: "run in this process and not in the background"},
 		homeFlag(),
@@ -118,6 +119,9 @@ func loadStartConfig(ctx context.Context, c *cli.Command, h daemon.Home) (daemon
 		if c.IsSet("no-agents") && saved.NoAgents != c.Bool("no-agents") {
 			saved.NoAgents, changed = c.Bool("no-agents"), true
 		}
+		if c.IsSet("no-docker") && saved.NoDocker != c.Bool("no-docker") {
+			saved.NoDocker, changed = c.Bool("no-docker"), true
+		}
 		if tokErr == nil && changed {
 			if err := h.SaveConfig(saved); err != nil {
 				return saved, "", err
@@ -136,6 +140,7 @@ func loadStartConfig(ctx context.Context, c *cli.Command, h daemon.Home) (daemon
 		cfg.Boot = saved.Boot
 		cfg.NoProcCwd = saved.NoProcCwd
 		cfg.NoAgents = saved.NoAgents
+		cfg.NoDocker = saved.NoDocker
 		if cfg.Endpoint == "" {
 			cfg.Endpoint = saved.Endpoint
 		}
@@ -145,6 +150,9 @@ func loadStartConfig(ctx context.Context, c *cli.Command, h daemon.Home) (daemon
 	}
 	if c.IsSet("no-agents") {
 		cfg.NoAgents = c.Bool("no-agents")
+	}
+	if c.IsSet("no-docker") {
+		cfg.NoDocker = c.Bool("no-docker")
 	}
 	if cfg.Endpoint == "" {
 		return cfg, "", &exitError{code: 2, msg: "--endpoint required"}
@@ -333,6 +341,7 @@ func backgroundOptions(cfg daemon.StartConfig) options {
 		portsMax:      collect.DefaultPortsMaxConn,
 		noProcCwd:     cfg.NoProcCwd,
 		noAgents:      cfg.NoAgents,
+		noDocker:      cfg.NoDocker,
 	}
 }
 

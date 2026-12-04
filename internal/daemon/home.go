@@ -80,6 +80,9 @@ type StartConfig struct {
 	// NoAgents stops the AI session block. An old file without the key
 	// sends the agents.
 	NoAgents bool `json:"no_agents,omitempty"`
+	// NoDocker stops the Docker usage in the health block. An old file
+	// without the key reads Docker.
+	NoDocker bool `json:"no_docker,omitempty"`
 }
 
 func (h Home) SaveConfig(c StartConfig) error {

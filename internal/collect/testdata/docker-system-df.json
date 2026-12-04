@@ -1,0 +1,24 @@
+{
+  "LayersSize": 300,
+  "Images": [
+    { "Id": "sha256:a", "Containers": 0, "Size": 100, "SharedSize": 10 },
+    { "Id": "sha256:b", "Containers": 2, "Size": 200, "SharedSize": 10 },
+    { "Id": "sha256:c", "Containers": 0, "Size": 50, "SharedSize": 0 }
+  ],
+  "Containers": [
+    { "Id": "c1", "State": "running", "SizeRw": 1000 },
+    { "Id": "c2", "State": "exited", "SizeRw": 20 },
+    { "Id": "c3", "State": "created" }
+  ],
+  "Volumes": [
+    { "Name": "v1", "UsageData": { "RefCount": 1, "Size": 4000 } },
+    { "Name": "v2", "UsageData": { "RefCount": 0, "Size": 300 } },
+    { "Name": "v3", "UsageData": { "RefCount": 0, "Size": -1 } },
+    { "Name": "v4", "UsageData": { "RefCount": 0, "Size": 7 } }
+  ],
+  "BuildCache": [
+    { "ID": "b1", "InUse": true, "Shared": false, "Size": 9000 },
+    { "ID": "b2", "InUse": false, "Shared": false, "Size": 60 },
+    { "ID": "b3", "InUse": false, "Shared": true, "Size": 5000 }
+  ]
+}

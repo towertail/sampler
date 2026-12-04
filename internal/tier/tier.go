@@ -34,6 +34,8 @@ type Result[T any] struct {
 	Errs []string
 	// Skip is set when Value is not from a run of this Get.
 	Skip *schema.SkippedCollector
+	// Waited is the time that this Get took.
+	Waited time.Duration
 }
 
 // Runner runs one collector in the background and keeps its last good value.
@@ -67,6 +69,13 @@ func (r *Runner[T]) Name() string { return r.name }
 // Every. It waits for the run until Wait after the run start. Late, it
 // gives the last good value with a skipped entry.
 func (r *Runner[T]) Get(now time.Time) Result[T] {
+	t0 := time.Now()
+	res := r.get(now)
+	res.Waited = time.Since(t0)
+	return res
+}
+
+func (r *Runner[T]) get(now time.Time) Result[T] {
 	r.mu.Lock()
 	fresh := false
 	if !r.busy && (!r.has || r.opts.Every <= 0 || now.Sub(r.lastAt) >= r.opts.Every) {

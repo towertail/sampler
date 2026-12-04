@@ -83,7 +83,26 @@
     "files_max": 9223372036854775807,
     "psi": { "cpu_some": 0.01, "mem_some": 0, "mem_full": 0, "io_some": 72.74, "io_full": 66.56 },
     "mem_pressure": 1,
-    "mem_pressure_pct": 58
+    "mem_pressure_pct": 58,
+    "mounts": { "local": 3, "network": 3, "virtual": 12, "network_by_type": { "nfs": 2, "cifs": 1 } },
+    "docker": {
+      "collected_ts": "2026-04-20T19:04:12.000Z",
+      "volumes": 23, "volumes_unused": 4,
+      "images": 34, "images_unused": 24,
+      "containers": 17, "containers_stopped": 15,
+      "build_cache": 126,
+      "reclaimable": { "volumes": 4909358876, "images": 14433665111, "containers": 666881273, "build_cache": 6930850582, "total": 26940755742 }
+    },
+    "sampler": {
+      "sample_ms": 904,
+      "timeouts_10m": 1,
+      "timeout_collectors": ["ports"],
+      "collectors": [
+        { "name": "cpu", "tier": 1, "took_ms": 502, "result": "ok", "last_ts": "2026-04-20T19:04:13.252Z" },
+        { "name": "ports", "tier": 2, "took_ms": 3000, "result": "timeout", "last_ts": "2026-04-20T19:03:58.100Z" },
+        { "name": "docker", "tier": 2, "took_ms": 229, "result": "ok", "last_ts": "2026-04-20T19:04:12.000Z" }
+      ]
+    }
   },
   "agents": {
     "total": 3,

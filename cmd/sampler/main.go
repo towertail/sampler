@@ -28,6 +28,7 @@ type options struct {
 	noProc        bool
 	noPorts       bool
 	noHealth      bool
+	noDocker      bool
 	noProcCwd     bool
 	noAgents      bool
 	topN          int
@@ -244,6 +245,7 @@ func metricGatingFlags() []cli.Flag {
 		&cli.BoolFlag{Name: "no-proc", Usage: "skip per-process collection"},
 		&cli.BoolFlag{Name: "no-ports", Usage: "skip per-process ports collection"},
 		&cli.BoolFlag{Name: "no-health", Usage: "skip host health collection"},
+		&cli.BoolFlag{Name: "no-docker", Usage: "skip the Docker usage in the health block"},
 		&cli.BoolFlag{Name: "no-proc-cwd", Usage: "do not send the working folder and repo of processes"},
 		&cli.BoolFlag{Name: "no-agents", Usage: "do not attribute processes to AI sessions"},
 		&cli.IntFlag{Name: "top-n", Value: collect.DefaultProcTopN, Usage: "top-N cap for process list"},
@@ -260,6 +262,7 @@ func gatingFromCmd(c *cli.Command) options {
 		noProc:        c.Bool("no-proc"),
 		noPorts:       c.Bool("no-ports"),
 		noHealth:      c.Bool("no-health"),
+		noDocker:      c.Bool("no-docker"),
 		noProcCwd:     c.Bool("no-proc-cwd"),
 		noAgents:      c.Bool("no-agents"),
 		topN:          c.Int("top-n"),
@@ -292,7 +295,7 @@ func runRoot(ctx context.Context, c *cli.Command, stdout io.Writer) error {
 
 // runSelfCheck collects one sample without ports, discards it and prints ok.
 func runSelfCheck(w io.Writer) {
-	opts := options{procScanMax: collect.DefaultProcScanMax, noPorts: true}
+	opts := options{procScanMax: collect.DefaultProcScanMax, noPorts: true, noDocker: true}
 	_ = newSampler(opts, nil, false).build(50*time.Millisecond, false)
 	fmt.Fprintln(w, "ok")
 }
