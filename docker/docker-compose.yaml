@@ -23,4 +23,4 @@ services:
       HOST_ETC: /hostfs/etc
       HOST_VAR: /hostfs/var
       HOST_RUN: /hostfs/run
-    command: ["push","--endpoint","${TOWERTAIL_ENDPOINT}","--interval","30s"]
+    command: ["push","--endpoint","${TOWERTAIL_ENDPOINT}","--interval","10s"]
