@@ -20,8 +20,25 @@ type Sample struct {
 	Ports  *PortList     `json:"ports,omitempty"`
 	Health *HealthInfo   `json:"health,omitempty"`
 	Agents *AgentList    `json:"agents,omitempty"`
-	Errors []string      `json:"errors"`
+	// Skipped lists each tier-2 collector that gave no fresh value.
+	Skipped []SkippedCollector `json:"skipped,omitempty"`
+	Errors  []string           `json:"errors"`
 }
+
+// SkippedCollector tells that a collector gave its last good value, or none.
+type SkippedCollector struct {
+	Collector string `json:"collector"`
+	Reason    string `json:"reason"`
+	// LastTS is the time of the last good value. Omitted when there is none.
+	LastTS string `json:"last_ts,omitempty"`
+}
+
+const (
+	// SkipTimeout: the run did not end in time.
+	SkipTimeout = "timeout"
+	// SkipBusy: an earlier run is still busy.
+	SkipBusy = "busy"
+)
 
 // HealthInfo is a set of cheap host-level health signals. Each field
 // is nil when the OS does not expose it (for example zombies and PSI
@@ -143,6 +160,8 @@ type DiskSample struct {
 	// Inode counts. Omitted when the filesystem reports none (btrfs, NTFS).
 	InodesUsed  int64 `json:"inodes_used,omitempty"`
 	InodesTotal int64 `json:"inodes_total,omitempty"`
+	// Volumes holds the other mount points of the same APFS container.
+	Volumes []string `json:"volumes,omitempty"`
 }
 
 type NetInfo struct {

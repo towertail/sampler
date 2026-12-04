@@ -22,6 +22,11 @@ func TestSampleJSONOmit(t *testing.T) {
 		{"machine_id set", withHost, []string{`"machine_id":"abc-123"`}, nil},
 		{"disks and net nil", base, nil, []string{`"disks"`, `"net"`}},
 		{"errors empty", base, []string{`"errors":[]`}, nil},
+		{"skipped empty", base, nil, []string{`"skipped"`}},
+		{"skipped set", Sample{V: 1, Skipped: []SkippedCollector{{Collector: "ports", Reason: SkipTimeout}}, Errors: []string{}}, []string{`"skipped":[{"collector":"ports","reason":"timeout"}]`}, []string{"last_ts"}},
+		{"skipped last_ts", SkippedCollector{Collector: "procs", Reason: SkipBusy, LastTS: "t"}, []string{`"last_ts":"t"`, `"reason":"busy"`}, nil},
+		{"volumes empty", DiskSample{Mount: "/"}, nil, []string{`"volumes"`}},
+		{"volumes set", DiskSample{Mount: "/", Volumes: []string{"/Volumes/VM"}}, []string{`"volumes":["/Volumes/VM"]`}, nil},
 		{"mem_pressure_pct nil", HealthInfo{}, nil, []string{"mem_pressure_pct"}},
 		{"mem_pressure_pct zero", HealthInfo{MemPressurePct: &zero}, []string{`"mem_pressure_pct":0`}, nil},
 	}
