@@ -62,7 +62,7 @@ func TestConfigRoundTrip(t *testing.T) {
 	if _, err := h.LoadConfig(); !errors.Is(err, os.ErrNotExist) {
 		t.Fatalf("empty home: %v", err)
 	}
-	want := StartConfig{Endpoint: "https://x", Interval: 30 * time.Second, AllowControl: true, Insecure: true, Boot: "cron", NoProcCwd: true, NoAgents: true}
+	want := StartConfig{Endpoint: "https://x", Interval: 30 * time.Second, AllowControl: true, Insecure: true, Boot: "cron", NoProcCwd: true, NoAgents: true, NoDocker: true}
 	if err := h.SaveConfig(want); err != nil {
 		t.Fatal(err)
 	}
@@ -83,7 +83,7 @@ func TestOldConfigSendsFolders(t *testing.T) {
 		t.Fatal(err)
 	}
 	got, err := h.LoadConfig()
-	if err != nil || got.NoProcCwd || got.NoAgents {
+	if err != nil || got.NoProcCwd || got.NoAgents || got.NoDocker {
 		t.Fatalf("config = %+v, %v", got, err)
 	}
 	if err := h.SetNoProcCwd(true); err != nil {

@@ -190,6 +190,7 @@ The fixtures `testdata/scan-linux.ndjson`, `testdata/scan-darwin.ndjson` and `te
 | `--version`, `-V` | — | Print `towertail-sampler <semver>+<sha>` (one line) and exit 0. The `version` subcommand prints the same line. Used by the bootstrap handshake. |
 | `--self-check` | — | Collect one sample, throw it away, print `ok` + exit 0. Used to verify the binary runs on the target kernel before the app commits to using it. |
 | `--no-disk` / `--no-net` / `--no-proc` / `--no-ports` / `--no-health` | off | Escape hatches if a specific collector hangs on a weird host — Mac-side config disables it for that server. |
+| `--no-docker` | off | Do not read Docker. `health.docker` is then omitted and `health.sampler.collectors` has `docker` with the result `off`. Valid for the root command, `once`, `stream`, `push` and `start`. |
 | `--no-proc-cwd` | off | Do not send `cwd` and `repo` of the process rows. Valid for the root command, `once`, `stream`, `push` and `start`. |
 | `--no-agents` | off | Do not attribute processes to AI sessions: no `agents` block and no `agent_pid`. Valid for the root command, `once`, `stream`, `push` and `start`. |
 | `--proc-scan-max <int>` | 10000 | Skip the per-process scan when the host has more processes than this. `procs` then carries only `total` and `skipped=true`. The scan costs about 0.6 ms per process, so this keeps one sample under the client's 10 s timeout. `0` disables the limit. The `health` counts are always collected. |
@@ -203,7 +204,7 @@ The `scan` subcommand has its own flags (§3.4). The `agents` and `kill` subcomm
 
 ```
 towertail-sampler push --endpoint <url> --token-file <file> [--allow-control] [--allow-disk-scan]
-towertail-sampler start --endpoint <url> --token-file - [--allow-control] [--allow-disk-scan] [--no-proc-cwd] [--no-agents] [--boot auto|linger|launchagent|cron|none]
+towertail-sampler start --endpoint <url> --token-file - [--allow-control] [--allow-disk-scan] [--no-proc-cwd] [--no-agents] [--no-docker] [--boot auto|linger|launchagent|cron|none]
 towertail-sampler start | stop | status
 ```
 
@@ -216,6 +217,7 @@ Push mode sends samples over HTTPS to a Towertail server. The server contract is
 | `--interval <dur>` | 10s | Sample cadence. `push` and `start` both use this default. The server can change it with an ingest reply. |
 | `--no-proc-cwd` | off | Do not send `cwd` and `repo`. `start` saves the value as `no_proc_cwd` in `sampler.json`. |
 | `--no-agents` | off | Do not send `agents` and `agent_pid`. `start` saves the value as `no_agents` in `sampler.json`. |
+| `--no-docker` | off | Do not read Docker for `health.docker`. `start` saves the value as `no_docker` in `sampler.json`. |
 | `--heartbeat <dur>` | 15s | Time between polls of `GET /v1/control/next`. The sampler polls when `--allow-control` or `--allow-disk-scan` is on, and also when agents are on (no `--no-agents`), because `agent_detail` is on by default. |
 
 **Send timing.** The sampler sends each sample as soon as it has collected it. The flush period is the longest wait. After a good send, the sampler sends the rest of the buffer at once, in batches. `push` has the flags `--flush` (default 5 s) and `--batch` (default 10). `start` has no such flags, and it uses these defaults. A sample never waits for a slow tier-2 collector (§4, "Tiers"), so a sample takes about 4 s at most. A collection that takes longer than the interval writes `push: sample took …` in the log, at most once a minute.
@@ -236,7 +238,7 @@ Push mode sends samples over HTTPS to a Towertail server. The server contract is
 
 **Background mode.** `start` keeps the sampler running with no sudo and no service setup. It works on Linux and macOS. On Windows, `start`, `stop` and `boot` print `unsupported on windows` and exit with code 2.
 
-- `start` with `--endpoint` and `--token-file` saves the config (`sampler.json`) and the token (`sampler.token`, mode 0600). `--token-file -` reads one line from stdin. The token is never in argv. `start` with no flag reads the saved files. `start --no-proc-cwd[=false]` with no `--endpoint`, `--token-file` or `--join` changes only `no_proc_cwd` in the saved config. Restart the sampler to apply it. `start --no-agents[=false]` works in the same way for `no_agents`. A new config from `--endpoint` keeps the saved `no_proc_cwd` and `no_agents` when the flag is not set. With no saved config it exits with code 2 and the message `not set up: run start with --endpoint and --token-file`.
+- `start` with `--endpoint` and `--token-file` saves the config (`sampler.json`) and the token (`sampler.token`, mode 0600). `--token-file -` reads one line from stdin. The token is never in argv. `start` with no flag reads the saved files. `start --no-proc-cwd[=false]` with no `--endpoint`, `--token-file` or `--join` changes only `no_proc_cwd` in the saved config. Restart the sampler to apply it. `start --no-agents[=false]` and `start --no-docker[=false]` work in the same way for `no_agents` and `no_docker`. A new config from `--endpoint` keeps the saved `no_proc_cwd`, `no_agents` and `no_docker` when the flag is not set. With no saved config it exits with code 2 and the message `not set up: run start with --endpoint and --token-file`.
 - `start --join <token> [--name <name>]` trades a one-use join token for a sampler token (`POST /v1/sampler/join`, `docs/wire.md` §3.0.1) and saves the token that comes back, not the join token. The request has the host name (`--name`, default: the host name) and `host.machine_id`, so that a second install on the same host makes no second node. An `endpoint` in the reply replaces `--endpoint`. A rejected join token or a full plan gives exit code 2.
 - `scripts/install.sh --join <token> --name <name> [--endpoint <url>] [--version <x.y.z>]` is a release asset. It needs no sudo. It downloads `towertail-sampler-<os>-<arch>` to `~/.towertail/bin/`, checks the SHA-256 against `manifest.json` of the release, runs `start --join ... --boot auto` and prints the `status` JSON.
 - `--boot` sets the entry that starts the sampler after a reboot. The default is the saved value, else `auto`. A failure prints a warning and the start goes on.
@@ -425,7 +427,26 @@ One JSON object per sample. Newline-delimited in streaming mode. Fields are stab
     "files_max": 9223372036854775807,
     "psi": { "cpu_some": 0.01, "mem_some": 0, "mem_full": 0, "io_some": 72.74, "io_full": 66.56 },
     "mem_pressure": 1,
-    "mem_pressure_pct": 58
+    "mem_pressure_pct": 58,
+    "mounts": { "local": 3, "network": 3, "virtual": 12, "network_by_type": { "nfs": 2, "cifs": 1 } },
+    "docker": {
+      "collected_ts": "2026-04-20T19:04:12.000Z",
+      "volumes": 23, "volumes_unused": 4,
+      "images": 34, "images_unused": 24,
+      "containers": 17, "containers_stopped": 15,
+      "build_cache": 126,
+      "reclaimable": { "volumes": 4909358876, "images": 14433665111, "containers": 666881273, "build_cache": 6930850582, "total": 26940755742 }
+    },
+    "sampler": {
+      "sample_ms": 904,
+      "timeouts_10m": 1,
+      "timeout_collectors": ["ports"],
+      "collectors": [
+        { "name": "cpu", "tier": 1, "took_ms": 502, "result": "ok", "last_ts": "2026-04-20T19:04:13.252Z" },
+        { "name": "ports", "tier": 2, "took_ms": 3000, "result": "timeout", "last_ts": "2026-04-20T19:03:58.100Z" },
+        { "name": "docker", "tier": 2, "took_ms": 229, "result": "ok", "last_ts": "2026-04-20T19:04:12.000Z" }
+      ]
+    }
   },
   "agents": {
     "total": 3,
@@ -482,7 +503,7 @@ One JSON object per sample. Newline-delimited in streaming mode. Fields are stab
 - **`disk_io`**: system-wide aggregate disk I/O summed across physical block devices (partitions are rolled up into their parent device to avoid double-counting). `read_cum` / `write_cum` are lifetime byte counters (same contract as `net.rx_cum` / `tx_cum`); the Mac app recomputes deltas across polls. `read_bps` / `write_bps` are from a short in-sampler delta window so one-shot mode produces a usable rate without prior state. Omitted when `--no-disk` is set.
 - **`net.rx_bps` / `tx_bps`**: always 0. The consumer computes rates from the `rx_cum` / `tx_cum` deltas.
 - **`net.rx_cum` / `tx_cum`**: lifetime counters. The Mac app can recompute deltas across polls as a cross-check, and detect counter resets (reboots) when `rx_cum` decreases.
-- **Tiers**: tier 1 is in each sample and starts no child process: `cpu`, `mem`, `swap`, `disks`, `disk_io`, `net` and `host` (including `uptime_s`). Tier 2 is `procs` (with `agents`), `ports` and `health`. A tier-2 collector runs in the background. One sample waits for it for 3 s at most. When it is late, the sample has the last good block of the collector and a `skipped` entry. A collector does not start again while its last run is busy. A run of `ports` stops after 15 s. A late run that ends later still saves its value for the next sample. In `--once` mode there is no earlier value, so a late block is omitted.
+- **Tiers**: tier 1 is in each sample and starts no child process: `cpu`, `mem`, `swap`, `disks`, `disk_io`, `net` and `host` (including `uptime_s`). Tier 2 is `procs` (with `agents`), `ports`, `health`, `mounts` and `docker`. `mounts` and `docker` fill parts of the `health` block. A tier-2 collector runs in the background. One sample waits for it for 3 s at most. When it is late, the sample has the last good block of the collector and a `skipped` entry. A collector does not start again while its last run is busy. A run of `ports` stops after 15 s. A run of `docker` stops after 30 s and one sample waits for it 2 s at most. `mounts` and `docker` give no `skipped` entry: `health.sampler` shows their state. A late run that ends later still saves its value for the next sample. In `--once` mode there is no earlier value, so a late block is omitted.
 - **`skipped`**: optional list of the tier-2 collectors that gave no fresh value in this sample. Omitted when the list is empty. `collector` is `procs`, `ports` or `health`. `reason` is `timeout` (the run of this sample did not end in 3 s) or `busy` (a run from an earlier sample is not ended). `last_ts` is the time at which the block in this sample was collected. It is omitted when the collector has no good value yet: the block is then also omitted. A client must ignore values of `reason` that it does not know.
 - **`errors`**: non-fatal collector errors (e.g., "netstat returned -1 for iface veth0", "disk.Usage(/Volumes/nas): no result in 1s, mount skipped", "disk: time limit 2s reached, 12 mounts not read"). The Mac app logs these but still ingests the rest of the sample.
 - **`machine_id`**: optional, read-only. `/etc/machine-id` on Linux, `IOPlatformUUID` on Darwin. Omitted when unavailable (containers without `machine-id`, hardened kernels, etc.). On Linux it is also omitted when the host has no `/etc/machine-id` and no readable `/sys/class/dmi/id/product_uuid`, because the fallback (the boot id) changes at each reboot. The app uses it as a secondary key to detect hostname renames or collisions — the primary key is still the user-configured SSH target.
@@ -490,7 +511,7 @@ One JSON object per sample. Newline-delimited in streaming mode. Fields are stab
 - **`procs.skipped`**: `true` when `total` is above `--proc-scan-max`. The per-process scan did not run, so `visible` is `0` and `items` is empty. Omitted when `false`.
 - **`disks[].volumes`**: the other mount points of the same APFS container (macOS). The volumes of one container share the space, so the sampler reads one row for them. The row is `/`, or else the mount point with the shortest path. Omitted when the row has no other volume.
 - **`disks[].inodes_used` / `inodes_total`**: inode counts from `statfs`. Omitted when the filesystem reports no inodes (btrfs, NTFS, some network mounts).
-- **`health`**: cheap host-level health signals. Omitted when `--no-health` is set. Every field except `procs` is optional and omitted when the OS does not expose it. Collection does one light pass over the process table (Linux: `/proc/<pid>/stat` only; macOS: one `kern.proc.all` sysctl) and reads a few kernel counters. No root needed.
+- **`health`**: cheap host-level health signals. Omitted when `--no-health` is set. The block also has the parts `mounts`, `docker` and `sampler`. When the `health` collector has no value yet, the block still has `mounts` and `sampler`, and `procs` is `0`. Every field except `procs` is optional and omitted when the OS does not expose it. Collection does one light pass over the process table (Linux: `/proc/<pid>/stat` only; macOS: one `kern.proc.all` sysctl) and reads a few kernel counters. No root needed.
   - `procs`: process count on the host.
   - `zombies`: processes in the zombie state (exited but not reaped by their parent). Linux and macOS only.
   - `zombie_parents`: up to 3 parents that hold the most zombies, most first. Omitted when `zombies` is `0`. A high count under one parent is almost always a parent that never calls `wait()`.
@@ -499,6 +520,17 @@ One JSON object per sample. Newline-delimited in streaming mode. Fields are stab
   - `psi`: Linux pressure stall information, `avg10` in percent: the share of the last 10 s in which some (`*_some`) or all (`*_full`) non-idle tasks waited for CPU, memory, or I/O. Omitted when `/proc/pressure` is absent (kernel < 4.20 or `psi=0`).
   - `mem_pressure`: macOS `kern.memorystatus_vm_pressure_level`: `1` normal, `2` warn, `4` critical.
   - `mem_pressure_pct`: macOS only. The share of memory in use as the kernel memory status sees it: `100 − kern.memorystatus_level`. `kern.memorystatus_level` is the "System-wide memory free percentage" that the `memory_pressure` tool shows. The value is an integer from 0 to 100. A higher value is worse. The field is omitted when the sysctl is not available. Clients compare it with the memory pressure threshold. Use `mem_pressure` only when this field is missing.
+  - `mounts`: the count of mounts by class, from the mount table without a `statfs` call. `local`, `network` and `virtual` use the same classes as `disks` (§4, `disks`). `network_by_type` counts the network mounts by file system type, for example `nfs`. Omitted when there is no network mount. OrbStack makes one NFS mount for each Docker volume and image, so a high `network` count can mean unused Docker volumes.
+  - `docker`: the Docker usage from `GET /system/df` of the Docker Engine API over a unix socket. The block is omitted when the host has no Docker socket, with `--no-docker`, and on Windows. The sampler uses the first socket that exists: `DOCKER_HOST` (`unix://` only), `~/.orbstack/run/docker.sock`, `~/.docker/run/docker.sock`, `~/.colima/default/docker.sock`, `/var/run/docker.sock`. It reads Docker every 60 s in push mode, and a late result stays as the last good value. Fields:
+    - `collected_ts`: the time of the read.
+    - `volumes`, `images`, `containers`, `build_cache`: the item counts. `build_cache` counts cache records.
+    - `volumes_unused`: volumes with no container (`UsageData.RefCount` is `0`). `images_unused`: images with no container. `containers_stopped`: containers that are not `running`.
+    - `reclaimable`: bytes that a clean-up frees: the size of the unused volumes and images, the write layer of the stopped containers, and the build cache that is not in use and not shared. `total` is the sum. The value for images ignores layers that images share, so it can be higher than the number of `docker system df`.
+    - `error`: set when the socket exists but the read failed, for example `permission denied` or `docker api: status 500`. The counts are then `0`. Omitted when the read worked.
+  - `sampler`: the health of the sampler itself.
+    - `sample_ms`: the time that this sample took to build, in milliseconds.
+    - `timeouts_10m`: the count of collector timeouts in the last 10 minutes. `timeout_collectors`: the sorted names of these collectors, each name once. Omitted when there is no timeout.
+    - `collectors`: the last run of each collector, tier 1 first, then by name. `name` is `cpu`, `disk_io`, `disks`, `host`, `mem`, `net`, `procs`, `ports`, `health`, `mounts` or `docker`. `tier` is `1` or `2`. `took_ms` is the run time (for `timeout` and `busy`, the time that the sample waited). `result` is `ok`, `timeout` (the run did not end in time), `busy` (an earlier run is not ended), `error` (the run gave error lines, or `docker.error` is set) or `off` (a flag turned it off). `last_ts` is the time of the last good value. Omitted when there is none. A client must ignore names and results that it does not know. `docker` is not in the list when the host has no Docker socket.
 - **`procs.items[].read_bytes` / `write_bytes`**: lifetime cumulative per-process disk I/O in bytes. Only present when the sampler can read the counters. **Linux** reads `/proc/<pid>/io`, which is mode 0400 and requires either owning the process or `CAP_SYS_PTRACE` (grant once via `sudo setcap cap_sys_ptrace+ep ~/.towertail/towertail-sampler`); rows without the capability omit both fields. **Windows** uses `GetProcessIoCounters`, which the owning user can call by default — per-proc I/O is populated for the sampler's own user out of the box, and for all users when the sampler runs elevated. **macOS** does not surface per-process I/O via any API gopsutil supports today, so both fields are always omitted there. Clients distinguish `null` (no visibility) from `0` (truly no I/O since start).
 - **`procs.items[].read_bps` / `write_bps`**: per-process disk I/O rate in bytes per second. The sampler reads the I/O counters twice, once at each end of the ~200 ms CPU window, and divides the difference by the elapsed time. The fields are omitted when one of the two reads fails, or when a counter goes down. Visibility is the same as for `read_bytes` / `write_bytes`, so macOS always omits them. A rate of `0` means no I/O in the window. The rate is a short sample, not an average.
 - **`procs.items[].cwd`**: the working folder of the process, as an absolute path. Omitted when the OS denies the read, and when `--no-proc-cwd` is set or the server sent `proc_cwd: false`.

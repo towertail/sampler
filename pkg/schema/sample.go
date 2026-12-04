@@ -54,7 +54,72 @@ type HealthInfo struct {
 	PSI            *PSIInfo       `json:"psi,omitempty"`
 	MemPressure    *int           `json:"mem_pressure,omitempty"`
 	MemPressurePct *int           `json:"mem_pressure_pct,omitempty"`
+	Mounts         *MountInfo     `json:"mounts,omitempty"`
+	Docker         *DockerInfo    `json:"docker,omitempty"`
+	Sampler        *SamplerInfo   `json:"sampler,omitempty"`
 }
+
+// MountInfo counts the mounts by class. Network mounts are counted by type.
+type MountInfo struct {
+	Local         int            `json:"local"`
+	Network       int            `json:"network"`
+	Virtual       int            `json:"virtual"`
+	NetworkByType map[string]int `json:"network_by_type,omitempty"`
+}
+
+// DockerInfo is the Docker usage from the Engine API. The block exists only
+// when the host has a Docker socket.
+type DockerInfo struct {
+	CollectedTS       string      `json:"collected_ts"`
+	Volumes           int         `json:"volumes"`
+	VolumesUnused     int         `json:"volumes_unused"`
+	Images            int         `json:"images"`
+	ImagesUnused      int         `json:"images_unused"`
+	Containers        int         `json:"containers"`
+	ContainersStopped int         `json:"containers_stopped"`
+	BuildCache        int         `json:"build_cache"`
+	Reclaimable       DockerBytes `json:"reclaimable"`
+	// Error tells why the sampler could not read Docker. The counts are then 0.
+	Error string `json:"error,omitempty"`
+}
+
+// DockerBytes is the size in bytes that a clean-up of unused items frees.
+type DockerBytes struct {
+	Volumes    int64 `json:"volumes"`
+	Images     int64 `json:"images"`
+	Containers int64 `json:"containers"`
+	BuildCache int64 `json:"build_cache"`
+	Total      int64 `json:"total"`
+}
+
+// SamplerInfo is the health of the sampler itself.
+type SamplerInfo struct {
+	// SampleMs is the time that this sample took to build.
+	SampleMs int64 `json:"sample_ms"`
+	// Timeouts10m counts the collector timeouts in the last 10 minutes.
+	Timeouts10m       int            `json:"timeouts_10m"`
+	TimeoutCollectors []string       `json:"timeout_collectors,omitempty"`
+	Collectors        []CollectorRun `json:"collectors,omitempty"`
+}
+
+// CollectorRun is the last run of one collector.
+type CollectorRun struct {
+	Name   string `json:"name"`
+	Tier   int    `json:"tier"`
+	TookMs int64  `json:"took_ms"`
+	// Result is ok, timeout, busy, error or off.
+	Result string `json:"result"`
+	// LastTS is the time of the last good value. Omitted when there is none.
+	LastTS string `json:"last_ts,omitempty"`
+}
+
+const (
+	RunOK      = "ok"
+	RunTimeout = SkipTimeout
+	RunBusy    = SkipBusy
+	RunError   = "error"
+	RunOff     = "off"
+)
 
 // ZombieParent is a process that holds unreaped zombie children.
 type ZombieParent struct {

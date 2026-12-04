@@ -315,7 +315,10 @@ func TestStartIntervalDefault(t *testing.T) {
 }
 
 func TestBackgroundOptionsDefaults(t *testing.T) {
-	o := backgroundOptions(daemon.StartConfig{NoProcCwd: true, NoAgents: true})
+	o := backgroundOptions(daemon.StartConfig{NoProcCwd: true, NoAgents: true, NoDocker: true})
+	if !o.noDocker {
+		t.Error("noDocker is not set")
+	}
 	if o.topN != collect.DefaultProcTopN {
 		t.Errorf("topN = %d, want %d", o.topN, collect.DefaultProcTopN)
 	}
@@ -400,5 +403,83 @@ func BenchmarkBuildSampleAgents(b *testing.B) {
 			b.ReportMetric(float64(raw), "bytes/sample")
 			b.ReportMetric(float64(gz), "gzip-bytes/sample")
 		})
+	}
+}
+
+func TestBuildSampleHealthHasSampler(t *testing.T) {
+	opts := options{noNet: true, noDisk: true, noDocker: true, topN: 5}
+	s := newSampler(opts, nil, false).build(50*time.Millisecond, false)
+	if s.Health == nil || s.Health.Sampler == nil {
+		t.Fatalf("health = %+v, want a sampler block", s.Health)
+	}
+	got := map[string]schema.CollectorRun{}
+	for _, c := range s.Health.Sampler.Collectors {
+		got[c.Name] = c
+	}
+	for _, name := range []string{"cpu", "procs", "ports", "health", "mounts"} {
+		if c, ok := got[name]; !ok || c.Result == "" {
+			t.Errorf("collector %q missing in %+v", name, got)
+		}
+	}
+	if got["disks"].Result != schema.RunOff || got["docker"].Result != schema.RunOff {
+		t.Errorf("disks = %+v, docker = %+v, want off", got["disks"], got["docker"])
+	}
+	if got["cpu"].Tier != 1 || got["procs"].Tier != 2 {
+		t.Errorf("tiers: cpu %d, procs %d", got["cpu"].Tier, got["procs"].Tier)
+	}
+	if s.Health.Mounts == nil {
+		t.Error("health.mounts is missing")
+	}
+	if s.Health.Docker != nil {
+		t.Error("health.docker is set with noDocker")
+	}
+}
+
+func TestBuildSampleHealthLate(t *testing.T) {
+	opts := options{noNet: true, noDisk: true, noProc: true, noPorts: true, noDocker: true}
+	smp := newSampler(opts, nil, false)
+	release := make(chan struct{})
+	defer close(release)
+	smp.health = tier.NewRunner("health", tier.Options{Wait: 50 * time.Millisecond}, func(context.Context) (schema.HealthInfo, []string) {
+		<-release
+		return schema.HealthInfo{}, nil
+	})
+	s := smp.build(50*time.Millisecond, false)
+	if s.Health == nil || s.Health.Sampler == nil || s.Health.Mounts == nil {
+		t.Fatalf("health = %+v, want mounts and sampler without a health value", s.Health)
+	}
+	if s.Health.Sampler.Timeouts10m != 1 || s.Health.Sampler.TimeoutCollectors[0] != "health" {
+		t.Errorf("sampler = %+v, want the health timeout", s.Health.Sampler)
+	}
+}
+
+func TestBuildSampleDockerBlock(t *testing.T) {
+	opts := options{noNet: true, noDisk: true, noProc: true, noPorts: true, noDocker: true}
+	smp := newSampler(opts, nil, false)
+	smp.docker = tier.NewRunner("docker", tier.Options{Wait: time.Second}, func(context.Context) (schema.DockerInfo, []string) {
+		return schema.DockerInfo{Error: "permission denied"}, nil
+	})
+	s := smp.build(50*time.Millisecond, false)
+	if s.Health == nil || s.Health.Docker == nil || s.Health.Docker.Error != "permission denied" {
+		t.Fatalf("docker = %+v", s.Health)
+	}
+	for _, c := range s.Health.Sampler.Collectors {
+		if c.Name == "docker" && c.Result != schema.RunError {
+			t.Errorf("docker run = %+v, want error", c)
+		}
+	}
+}
+
+func TestRunOnceNoHealthOmitsSampler(t *testing.T) {
+	var out, errb bytes.Buffer
+	if code := run([]string{"--once", "--no-ports", "--no-health"}, &out, &errb); code != 0 {
+		t.Fatalf("exit = %d, stderr=%s", code, errb.String())
+	}
+	var s schema.Sample
+	if err := json.Unmarshal(out.Bytes(), &s); err != nil {
+		t.Fatal(err)
+	}
+	if s.Health != nil {
+		t.Errorf("health = %+v, want none", s.Health)
 	}
 }

@@ -18,11 +18,13 @@ const fixturePath = "../../testdata/sample-v1.json"
 
 // fixtureOmits lists keys the fixture leaves out on purpose.
 // procs.skipped is omitted when false, and true means items is empty.
+// health.docker.error is set only when Docker cannot be read.
 // An idle row has a short session: no version and no model.
 var fixtureOmits = map[string]bool{
 	"procs.skipped":                       true,
 	"agents.idle.items[].session.version": true,
 	"agents.idle.items[].session.model":   true,
+	"health.docker.error":                 true,
 }
 
 func TestFixtureV1(t *testing.T) {
@@ -108,4 +110,32 @@ func sorted(m map[string]bool) []string {
 	}
 	sort.Strings(keys)
 	return keys
+}
+
+func TestFixtureHealthBlocks(t *testing.T) {
+	raw, err := os.ReadFile(fixturePath)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var fixture any
+	if err := json.Unmarshal(raw, &fixture); err != nil {
+		t.Fatal(err)
+	}
+	keys := wiretest.Keys(fixture)
+	for _, k := range []string{
+		"health.mounts.local", "health.mounts.network", "health.mounts.virtual", "health.mounts.network_by_type",
+		"health.docker.collected_ts", "health.docker.volumes", "health.docker.volumes_unused",
+		"health.docker.images", "health.docker.images_unused",
+		"health.docker.containers", "health.docker.containers_stopped", "health.docker.build_cache",
+		"health.docker.reclaimable.volumes", "health.docker.reclaimable.images",
+		"health.docker.reclaimable.containers", "health.docker.reclaimable.build_cache", "health.docker.reclaimable.total",
+		"health.sampler.sample_ms", "health.sampler.timeouts_10m", "health.sampler.timeout_collectors",
+		"health.sampler.collectors[].name", "health.sampler.collectors[].tier",
+		"health.sampler.collectors[].took_ms", "health.sampler.collectors[].result",
+		"health.sampler.collectors[].last_ts",
+	} {
+		if !keys[k] {
+			t.Errorf("fixture lacks key %q", k)
+		}
+	}
 }

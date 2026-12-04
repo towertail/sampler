@@ -211,6 +211,53 @@ func TestStartSavesNoAgents(t *testing.T) {
 	}
 }
 
+func TestStartSavesNoDocker(t *testing.T) {
+	setBoot(t, &fakeBoot{})
+	fakeDetach(t, 3)
+	setStdin(t, strings.NewReader("tok\n"))
+	dir := newHomeDir(t)
+	h := daemon.NewHome(dir)
+	saved := func() daemon.StartConfig {
+		cfg, err := h.LoadConfig()
+		if err != nil {
+			t.Fatal(err)
+		}
+		return cfg
+	}
+
+	args := []string{"start", "--endpoint", "https://x.test", "--token-file", "-", "--boot", "none", "--home", dir}
+	if code, _, stderr := runArgs(args...); code != 0 {
+		t.Fatalf("code = %d, stderr = %q", code, stderr)
+	}
+	if saved().NoDocker {
+		t.Fatal("Docker is on by default")
+	}
+	if code, _, stderr := runArgs("start", "--no-docker", "--home", dir); code != 0 {
+		t.Fatalf("code = %d, stderr = %q", code, stderr)
+	}
+	if !saved().NoDocker {
+		t.Fatal("--no-docker: not saved")
+	}
+	if b, _ := os.ReadFile(h.ConfigPath()); !strings.Contains(string(b), `"no_docker": true`) {
+		t.Fatalf("config = %s", b)
+	}
+
+	// A new config from flags keeps the saved value.
+	setStdin(t, strings.NewReader("tok2\n"))
+	if code, _, stderr := runArgs(args...); code != 0 {
+		t.Fatalf("code = %d, stderr = %q", code, stderr)
+	}
+	if !saved().NoDocker {
+		t.Fatal("new config lost the saved value")
+	}
+	if code, _, stderr := runArgs("start", "--no-docker=false", "--home", dir); code != 0 {
+		t.Fatalf("code = %d, stderr = %q", code, stderr)
+	}
+	if saved().NoDocker {
+		t.Fatal("--no-docker=false: still on")
+	}
+}
+
 func TestStartEmptyTokenFails(t *testing.T) {
 	setBoot(t, &fakeBoot{})
 	setStdin(t, strings.NewReader("\n"))
