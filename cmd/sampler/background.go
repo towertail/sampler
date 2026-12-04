@@ -27,7 +27,7 @@ const (
 	logMax       = 5 << 20
 	stopWait     = 10 * time.Second
 	lockWait     = time.Second
-	defaultEvery = 30 * time.Second
+	defaultEvery = push.DefaultInterval
 )
 
 var errUnsupported = &exitError{code: 2, msg: "unsupported on windows"}
@@ -309,7 +309,6 @@ func runForeground(ctx context.Context, c *cli.Command, h daemon.Home, b bootMan
 		UserAgent:     userAgent(),
 	}
 	opts := backgroundOptions(cfg)
-	pc := &portCache{}
 	var ag *agentState
 	if !opts.noAgents {
 		ag = newAgentState(true, false)
@@ -320,7 +319,7 @@ func runForeground(ctx context.Context, c *cli.Command, h daemon.Home, b bootMan
 	if ag != nil {
 		pcfg.AgentDetail = ag.detailFn(sw)
 	}
-	err = runPush(ctx, pcfg, sw.sampleFn(opts, pc, ag), h, b, log)
+	err = runPush(ctx, pcfg, sw.sampleFn(newSampler(opts, ag, true)), h, b, log)
 	fmt.Fprintln(log, "stop")
 	return err
 }

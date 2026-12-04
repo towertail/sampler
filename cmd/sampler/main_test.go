@@ -6,8 +6,10 @@ import (
 	"context"
 	"encoding/json"
 	"fmt"
+	"io"
 	"os"
 	"strings"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -15,6 +17,7 @@ import (
 
 	"github.com/towertail/sampler/internal/collect"
 	"github.com/towertail/sampler/internal/daemon"
+	"github.com/towertail/sampler/internal/tier"
 	"github.com/towertail/sampler/internal/version"
 	"github.com/towertail/sampler/pkg/schema"
 )
@@ -235,9 +238,9 @@ func TestResolveTokenStdin(t *testing.T) {
 }
 
 func TestBuildSampleOverlapsWindows(t *testing.T) {
-	opts := &options{noPorts: true, noNet: true, noHealth: true, topN: 5}
+	opts := options{noPorts: true, noNet: true, noHealth: true, topN: 5}
 	start := time.Now()
-	s := buildSample(opts, 600*time.Millisecond, nil, nil)
+	s := newSampler(opts, nil, false).build(600*time.Millisecond, false)
 	elapsed := time.Since(start)
 	for _, e := range s.Errors {
 		if strings.HasPrefix(e, "disk.IOCounters") {
@@ -246,8 +249,69 @@ func TestBuildSampleOverlapsWindows(t *testing.T) {
 	}
 	// One after the other, the three waits take 1.8 s or more.
 	if elapsed >= 1200*time.Millisecond {
-		t.Errorf("buildSample took %v, want under 1.2s", elapsed)
+		t.Errorf("build took %v, want under 1.2s", elapsed)
 	}
+}
+
+func TestBuildSampleSkipsSlowPorts(t *testing.T) {
+	opts := options{noNet: true, noHealth: true, noProc: true, topN: 5}
+	smp := newSampler(opts, nil, true)
+	release := make(chan struct{})
+	defer close(release)
+	var calls atomic.Int32
+	good := schema.PortList{Total: 42, Items: []schema.PortItem{}}
+	smp.ports = tier.NewRunner("ports", tier.Options{Wait: 300 * time.Millisecond}, func(context.Context) (schema.PortList, []string) {
+		if calls.Add(1) == 1 {
+			return good, nil
+		}
+		<-release
+		return schema.PortList{Total: 1}, nil
+	})
+	first := smp.build(50*time.Millisecond, false)
+	if first.Ports == nil || first.Ports.Total != 42 || len(first.Skipped) != 0 {
+		t.Fatalf("first: ports = %+v, skipped = %+v", first.Ports, first.Skipped)
+	}
+	start := time.Now()
+	s := smp.build(50*time.Millisecond, false)
+	if d := time.Since(start); d > 300*time.Millisecond+time.Second {
+		t.Errorf("build took %v, want under Wait+1s", d)
+	}
+	if s.Ports == nil || s.Ports.Total != 42 {
+		t.Errorf("ports = %+v, want the last good block", s.Ports)
+	}
+	if len(s.Skipped) != 1 || s.Skipped[0].Collector != "ports" || s.Skipped[0].Reason != schema.SkipTimeout {
+		t.Fatalf("skipped = %+v", s.Skipped)
+	}
+	if s.Skipped[0].LastTS == "" {
+		t.Error("skipped entry has no last_ts")
+	}
+	if s.Procs != nil || s.Health != nil {
+		t.Error("an off collector gave a block")
+	}
+}
+
+func TestStartIntervalDefault(t *testing.T) {
+	find := func(flags []cli.Flag) time.Duration {
+		for _, f := range flags {
+			if df, ok := f.(*cli.DurationFlag); ok && df.Name == "interval" {
+				return df.Value
+			}
+		}
+		t.Fatal("no interval flag")
+		return 0
+	}
+	if got := find(startFlags()); got != 10*time.Second {
+		t.Errorf("start --interval = %v, want 10s", got)
+	}
+	for _, c := range newCLI(io.Discard, io.Discard).Commands {
+		if c.Name == "push" {
+			if got := find(c.Flags); got != 10*time.Second {
+				t.Errorf("push --interval = %v, want 10s", got)
+			}
+			return
+		}
+	}
+	t.Fatal("no push command")
 }
 
 func TestBackgroundOptionsDefaults(t *testing.T) {
@@ -282,7 +346,7 @@ func BenchmarkSampleBytes(b *testing.B) {
 		b.Run(fmt.Sprintf("top-n=%d", n), func(b *testing.B) {
 			var rows, raw, gz int
 			for i := 0; i < b.N; i++ {
-				s := buildSample(&options{topN: n, procScanMax: collect.DefaultProcScanMax}, collect.SampleWindow, nil, nil)
+				s := newSampler(options{topN: n, procScanMax: collect.DefaultProcScanMax}, nil, false).build(collect.SampleWindow, false)
 				var buf bytes.Buffer
 				if err := writeJSON(&buf, s); err != nil {
 					b.Fatal(err)
@@ -317,12 +381,12 @@ func BenchmarkBuildSampleAgents(b *testing.B) {
 				ag = newAgentState(true, false)
 				defer ag.close()
 			}
-			opts := &options{topN: 40, procScanMax: collect.DefaultProcScanMax, noPorts: true}
-			buildSample(opts, collect.SampleWindow, nil, ag) // warm the cache
+			smp := newSampler(options{topN: 40, procScanMax: collect.DefaultProcScanMax, noPorts: true}, ag, true)
+			smp.build(collect.SampleWindow, false) // warm the cache
 			var raw, gz int
 			b.ResetTimer()
 			for i := 0; i < b.N; i++ {
-				s := buildSample(opts, collect.SampleWindow, nil, ag)
+				s := smp.build(collect.SampleWindow, false)
 				var buf bytes.Buffer
 				if err := writeJSON(&buf, s); err != nil {
 					b.Fatal(err)

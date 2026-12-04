@@ -48,6 +48,29 @@ type Config struct {
 	OnProcCwd func(send bool)
 }
 
+// DefaultInterval is the sample cadence when the config sets none.
+const DefaultInterval = 10 * time.Second
+
+// withDefaults sets each zero timing and size to its default.
+func (c Config) withDefaults() Config {
+	if c.Interval <= 0 {
+		c.Interval = DefaultInterval
+	}
+	if c.FlushInterval <= 0 {
+		c.FlushInterval = 5 * time.Second
+	}
+	if c.BatchSize <= 0 {
+		c.BatchSize = 10
+	}
+	if c.Buffer <= 0 {
+		c.Buffer = 1000
+	}
+	if c.Heartbeat <= 0 {
+		c.Heartbeat = 15 * time.Second
+	}
+	return c
+}
+
 // Recorder takes the result of each push attempt.
 type Recorder interface {
 	PushResult(r Result)
@@ -73,7 +96,7 @@ type GoneError struct {
 func (e *GoneError) Error() string { return "server asked the sampler to exit: " + e.Reason }
 
 // SampleFn produces a fresh Sample. Injected so the sampler can reuse
-// its own buildSample without push importing collect.
+// its own sample builder without push importing collect.
 type SampleFn func() schema.Sample
 
 // Run collects until ctx is cancelled. It returns a *GoneError after a
@@ -85,21 +108,7 @@ func Run(ctx context.Context, cfg Config, sampleFn SampleFn, stderr io.Writer) e
 	if cfg.Token == "" {
 		return errors.New("push: token required")
 	}
-	if cfg.Interval <= 0 {
-		cfg.Interval = 30 * time.Second
-	}
-	if cfg.FlushInterval <= 0 {
-		cfg.FlushInterval = 5 * time.Second
-	}
-	if cfg.BatchSize <= 0 {
-		cfg.BatchSize = 10
-	}
-	if cfg.Buffer <= 0 {
-		cfg.Buffer = 1000
-	}
-	if cfg.Heartbeat <= 0 {
-		cfg.Heartbeat = 15 * time.Second
-	}
+	cfg = cfg.withDefaults()
 
 	return newPusher(cfg, stderr).run(ctx, sampleFn)
 }
