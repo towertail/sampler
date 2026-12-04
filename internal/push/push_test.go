@@ -658,3 +658,16 @@ func TestCollectLogsSlowSample(t *testing.T) {
 		t.Fatalf("slow lines = %d, want 1\n%s", n, stderr.String())
 	}
 }
+
+func TestRunDefaultInterval(t *testing.T) {
+	got := Config{}.withDefaults()
+	if got.Interval != 10*time.Second {
+		t.Errorf("Interval = %s, want 10s", got.Interval)
+	}
+	if got.FlushInterval != 5*time.Second || got.BatchSize != 10 || got.Buffer != 1000 || got.Heartbeat != 15*time.Second {
+		t.Errorf("defaults = %+v", got)
+	}
+	if got := (Config{Interval: 3 * time.Second}).withDefaults(); got.Interval != 3*time.Second {
+		t.Errorf("set Interval changed to %s", got.Interval)
+	}
+}

@@ -45,7 +45,7 @@ The `--once`, `stream`, `scan` and `push` modes write no file. The background mo
 
 Collects one sample, prints one JSON object on stdout, exits 0. Exit non-zero on fatal collection error (unlikely — partial data is preferred over failure).
 
-Used by the app like: `ssh host '~/.towertail/towertail-sampler --once'`. Combined with `ControlMaster` this is one TCP round-trip per poll and matches the current 30-second cadence trivially.
+Used by the app like: `ssh host '~/.towertail/towertail-sampler --once'`. Combined with `ControlMaster` this is one TCP round-trip per poll and matches a 10-second cadence trivially.
 
 ### 3.2 Streaming (M4+ / opt-in)
 
@@ -55,7 +55,7 @@ Used by the app like: `ssh host '~/.towertail/towertail-sampler --once'`. Combin
 
 Emits one JSON object per tick as newline-delimited JSON (NDJSON) until stdin closes or the process is killed. Same schema as one-shot. Exits 0 on clean EOF.
 
-Used over a persistent SSH channel when the user wants sub-30s updates without per-sample SSH overhead. The Mac app reads NDJSON off stdout and treats each line as an independent `Sample`.
+Used over a persistent SSH channel when the user wants sub-10s updates without per-sample SSH overhead. The Mac app reads NDJSON off stdout and treats each line as an independent `Sample`.
 
 ### 3.4 Scan mode
 
@@ -195,7 +195,7 @@ The fixtures `testdata/scan-linux.ndjson`, `testdata/scan-darwin.ndjson` and `te
 | `--proc-scan-max <int>` | 10000 | Skip the per-process scan when the host has more processes than this. `procs` then carries only `total` and `skipped=true`. The scan costs about 0.6 ms per process, so this keeps one sample under the client's 10 s timeout. `0` disables the limit. The `health` counts are always collected. |
 | `--top-n <int>` | 40 | Cap on the process list. Returns the union of top-N by CPU%, top-N by RSS and the top 10 by I/O rate, deduped (so you get between N and 2N+10 rows). With the default, a sample has 40 to 90 rows. `0` disables the cap. |
 | `--ports-interval <dur>` | 10s | How often the streaming sampler rebuilds the per-process ports table. Between refreshes the previous snapshot is re-emitted with its `collected_ts` unchanged. Ignored in `--once` mode (always one fresh scan). |
-| `--ports-max <int>` | 2000 | Hard cap on connections collected per refresh (passed straight to gopsutil's `ConnectionsMax`). When hit, `ports.truncated=true`. |
+| `--ports-max <int>` | 2000 | Hard cap on connections collected per refresh. When hit, `ports.truncated=true`. |
 
 The `scan` subcommand has its own flags (§3.4). The `agents` and `kill` subcommands have their own flags (§3.6, §3.7). The `push` and `start` subcommands have their own flags (§3.5). No other flags for v1. The `start` command saves its flags in `sampler.json` (§2). The other modes read no config file. No env vars beyond what Go reads by default.
 
@@ -213,18 +213,19 @@ Push mode sends samples over HTTPS to a Towertail server. The server contract is
 |---|---|---|
 | `--allow-control` | off | Do the `kill_process` control messages. They also stop the children (see "Kill" below). |
 | `--allow-disk-scan` | off | Do the `disk_scan` control messages. |
+| `--interval <dur>` | 10s | Sample cadence. `push` and `start` both use this default. The server can change it with an ingest reply. |
 | `--no-proc-cwd` | off | Do not send `cwd` and `repo`. `start` saves the value as `no_proc_cwd` in `sampler.json`. |
 | `--no-agents` | off | Do not send `agents` and `agent_pid`. `start` saves the value as `no_agents` in `sampler.json`. |
 | `--heartbeat <dur>` | 15s | Time between polls of `GET /v1/control/next`. The sampler polls when `--allow-control` or `--allow-disk-scan` is on, and also when agents are on (no `--no-agents`), because `agent_detail` is on by default. |
 
-**Send timing.** The sampler sends each sample as soon as it has collected it. The flush period is the longest wait. After a good send, the sampler sends the rest of the buffer at once, in batches. `push` has the flags `--flush` (default 5 s) and `--batch` (default 10). `start` has no such flags, and it uses these defaults. A collection that takes longer than the interval writes `push: sample took …` in the log, at most once a minute.
+**Send timing.** The sampler sends each sample as soon as it has collected it. The flush period is the longest wait. After a good send, the sampler sends the rest of the buffer at once, in batches. `push` has the flags `--flush` (default 5 s) and `--batch` (default 10). `start` has no such flags, and it uses these defaults. A sample never waits for a slow tier-2 collector (§4, "Tiers"), so a sample takes about 4 s at most. A collection that takes longer than the interval writes `push: sample took …` in the log, at most once a minute.
 
 **Ingest orders.** The reply to `POST /v1/ingest/samples` can hold orders (`docs/wire.md` §3.0). The request has the header `User-Agent: towertail-sampler/<version>`, with the version of `--version` and no `+<sha>`.
 
 | Reply | The sampler |
 |---|---|
 | 202 with `interval` | Sets the sample interval to that Go duration. A value that is not a duration, or is less than 1 s, is logged and ignored. |
-| 202 with no `interval` (also an empty body) | Sets the interval back to the configured value (`--interval`, default 30 s). |
+| 202 with no `interval` (also an empty body) | Sets the interval back to the configured value (`--interval`, default 10 s). |
 | 202 with `proc_cwd` (bool) | `true` sends the working folders. `false` does not send them. When the value differs from the current one, the next sample uses it. In background mode the sampler also saves it as `no_proc_cwd` (the opposite value) in `sampler.json`. A reply with no `proc_cwd` key changes nothing. |
 | 202 with `update` | Records the version in the state. The sampler does not update itself. |
 | 402 `{"retry_after": N}` | Keeps the batch and sends nothing for N seconds (default 3600, at least 60, at most 24 h). It goes on to sample into the buffer. The buffer drops the oldest samples when it is full. |
@@ -378,7 +379,7 @@ One JSON object per sample. Newline-delimited in streaming mode. Fields are stab
     "total": 0
   },
   "disks": [
-    { "mount": "/",     "fs": "ext4", "used": 42949672960, "total": 107374182400, "inodes_used": 1546048, "inodes_total": 60923904 },
+    { "mount": "/",     "fs": "ext4", "used": 42949672960, "total": 107374182400, "inodes_used": 1546048, "inodes_total": 60923904, "volumes": ["/mnt/shared"] },
     { "mount": "/data", "fs": "xfs",  "used": 17179869184, "total": 53687091200 }
   ],
   "disk_io": {
@@ -459,6 +460,9 @@ One JSON object per sample. Newline-delimited in streaming mode. Fields are stab
       }
     ]
   },
+  "skipped": [
+    { "collector": "ports", "reason": "timeout", "last_ts": "2026-04-20T19:41:55.001Z" }
+  ],
   "errors": []
 }
 ```
@@ -469,14 +473,22 @@ One JSON object per sample. Newline-delimited in streaming mode. Fields are stab
 - **`cpu.pct`**: aggregate across cores, 0–100 (not 0–1). Computed as a 500 ms delta inside the sampler so one-shot mode doesn't need prior state.
 - **`cpu.load_1` / `load_5` / `load_15`**: UNIX load average. **Always `0` on Windows** — Windows has no native load-average metric (no `/proc/loadavg` equivalent, no `sysctl vm.loadavg`). The Mac/Windows clients render "—" when all three are zero AND the host is `os=windows`.
 - **`mem.used`**: `total - available` on Linux, `app + wired + compressed` on Darwin. Excludes cached/inactive so the percentage matches what a human would call "memory in use."
-- **`disks`**: one object per mount after filtering `tmpfs`, `devfs`, `devtmpfs`, `overlay`, `map auto_home`, `squashfs`, `autofs`. If `--no-disk` is set, omit the array entirely (not `[]`). The sampler does not report OrbStack mounts (device starts with `OrbStack:`) or NFS automount and nobrowse mounts. The sampler reads each mount with a time limit. A mount with no `statfs` result in time is not in `disks`, and `errors` has a line for it. The sampler also stops after a total time limit.
+- **`disks`**: one object per local mount. If `--no-disk` is set, omit the array entirely (not `[]`). The sampler skips these mounts:
+  - Virtual mounts: `tmpfs`, `devfs`, `devtmpfs`, `overlay`, `map auto_home`, `squashfs`, `autofs` and the other synthetic types (`proc`, `sysfs`, `cgroup`, and so on).
+  - Network mounts: `nfs`, `nfs4`, `smbfs`, `cifs`, `smb3`, `afpfs`, `webdav`, `davfs`, `9p`, `ceph`, `glusterfs`, `macfuse`, `osxfuse`, the FUSE types `fuse.sshfs`, `fuse.rclone` and `fuse.s3fs`, and each mount with a device that starts with `OrbStack:`. A stat on a network mount can block for a long time. On Linux, the sampler keeps `fuseblk` and `fuse.mergerfs`.
+  - Mounts under `/System/Volumes/`, `/snap/` and `/var/folders/`, and read-only mounts other than `/`.
+
+  The sampler reads each mount with a time limit. A mount with no `statfs` result in time is not in `disks`, and `errors` has a line for it. The sampler also stops after a total time limit of 2 s.
 - **`disk_io`**: system-wide aggregate disk I/O summed across physical block devices (partitions are rolled up into their parent device to avoid double-counting). `read_cum` / `write_cum` are lifetime byte counters (same contract as `net.rx_cum` / `tx_cum`); the Mac app recomputes deltas across polls. `read_bps` / `write_bps` are from a short in-sampler delta window so one-shot mode produces a usable rate without prior state. Omitted when `--no-disk` is set.
 - **`net.rx_bps` / `tx_bps`**: always 0. The consumer computes rates from the `rx_cum` / `tx_cum` deltas.
 - **`net.rx_cum` / `tx_cum`**: lifetime counters. The Mac app can recompute deltas across polls as a cross-check, and detect counter resets (reboots) when `rx_cum` decreases.
-- **`errors`**: non-fatal collector errors (e.g., "netstat returned -1 for iface veth0", "disk.Usage(/Volumes/nas): no result in 1s, mount skipped", "disk: time limit 5s reached, 12 mounts not read"). The Mac app logs these but still ingests the rest of the sample.
+- **Tiers**: tier 1 is in each sample and starts no child process: `cpu`, `mem`, `swap`, `disks`, `disk_io`, `net` and `host` (including `uptime_s`). Tier 2 is `procs` (with `agents`), `ports` and `health`. A tier-2 collector runs in the background. One sample waits for it for 3 s at most. When it is late, the sample has the last good block of the collector and a `skipped` entry. A collector does not start again while its last run is busy. A run of `ports` stops after 15 s. A late run that ends later still saves its value for the next sample. In `--once` mode there is no earlier value, so a late block is omitted.
+- **`skipped`**: optional list of the tier-2 collectors that gave no fresh value in this sample. Omitted when the list is empty. `collector` is `procs`, `ports` or `health`. `reason` is `timeout` (the run of this sample did not end in 3 s) or `busy` (a run from an earlier sample is not ended). `last_ts` is the time at which the block in this sample was collected. It is omitted when the collector has no good value yet: the block is then also omitted. A client must ignore values of `reason` that it does not know.
+- **`errors`**: non-fatal collector errors (e.g., "netstat returned -1 for iface veth0", "disk.Usage(/Volumes/nas): no result in 1s, mount skipped", "disk: time limit 2s reached, 12 mounts not read"). The Mac app logs these but still ingests the rest of the sample.
 - **`machine_id`**: optional, read-only. `/etc/machine-id` on Linux, `IOPlatformUUID` on Darwin. Omitted when unavailable (containers without `machine-id`, hardened kernels, etc.). On Linux it is also omitted when the host has no `/etc/machine-id` and no readable `/sys/class/dmi/id/product_uuid`, because the fallback (the boot id) changes at each reboot. The app uses it as a secondary key to detect hostname renames or collisions — the primary key is still the user-configured SSH target.
 - **`procs`**: optional per-process table. Omitted when `--no-proc` is set. `root=true` means the sampler ran with euid 0, so the list is comprehensive across users (Linux: full `/proc` visibility; macOS: `kinfo_proc` with other-user fields filled). `root=false` + macOS means the list only contains the SSH user's own processes. `top_n` echoes the requested cap; `total` is the full process count on the host; `visible` is how many the sampler could inspect (lower than `total` when some entries were gated). `items` is the union of top-N by `cpu_pct`, top-N by `rss` and the top 10 by I/O rate (`read_bps` + `write_bps`, only rows with a rate above 0), deduped by pid, ordered CPU-desc. `cpu_pct` is computed from a 500 ms self-sampling delta (same window as aggregate CPU) so it matches `top(1)`'s aggregate-across-cores convention (0..100×cores). `rss` is resident set size in bytes. Per-proc `user`, `cmd`, `threads`, `state`, `ppid`, `start_ts`, `cwd`, `repo` and `parent` are best-effort and omitted when the kernel denies access. The sampler reads `ppid`, `user`, `cmd`, `threads`, `start_ts`, `cwd`, `repo` and `parent` only for the rows that stay after the cut, so a host with many processes costs less.
 - **`procs.skipped`**: `true` when `total` is above `--proc-scan-max`. The per-process scan did not run, so `visible` is `0` and `items` is empty. Omitted when `false`.
+- **`disks[].volumes`**: the other mount points of the same APFS container (macOS). The volumes of one container share the space, so the sampler reads one row for them. The row is `/`, or else the mount point with the shortest path. Omitted when the row has no other volume.
 - **`disks[].inodes_used` / `inodes_total`**: inode counts from `statfs`. Omitted when the filesystem reports no inodes (btrfs, NTFS, some network mounts).
 - **`health`**: cheap host-level health signals. Omitted when `--no-health` is set. Every field except `procs` is optional and omitted when the OS does not expose it. Collection does one light pass over the process table (Linux: `/proc/<pid>/stat` only; macOS: one `kern.proc.all` sysctl) and reads a few kernel counters. No root needed.
   - `procs`: process count on the host.
@@ -506,7 +518,7 @@ One JSON object per sample. Newline-delimited in streaming mode. Fields are stab
   - `idle.items[]`: up to 100 short rows of the idle sessions, most CPU first. A row has `pid`, `start_ts`, `kind`, `headless`, `parent_pid`, `session` (`id`, `title` and `status` only), `driver` (the kind of the primary driver), `cpu_pct` and `rss`. It has no `drivers` and no `top`. `idle.count` can be larger than the length of `items`.
   - Cost: the scan reads the environment of a process only for the keys of the profiles (§7). Detail reads (titles, tmux and Orca names) run in the background and show in a later sample. In `--once` mode the sampler waits at most 1 s for them. It then saves them in `~/.towertail/agents-cache.json` (mode 0600), and the next `--once` run shows them at once. The file holds titles and context, no environment value. Entries older than 24 h are dropped.
 - **`AgentDetail`** (§3.6, the `agent_detail` result): the shape and its fixture are `pkg/schema/agents.go` and `testdata/agent-detail-v1.json`. The `v` key has its own version, `AgentDetailVersion`. A client must ignore keys that it does not know.
-- **`ports`**: per-process aggregate of open sockets. Refreshed every `--ports-interval` (default 10s) in streaming mode and re-emitted unchanged in between — `collected_ts` is the wall-clock when the snapshot was actually built and lets the client render staleness. Omitted when `--no-ports` is set. `root` mirrors `procs.root` (matters because non-root on Linux can see system-wide listeners but PIDs for *other users'* sockets come back as 0). `total` is the number of connections gopsutil returned; `truncated=true` when `max_conn` was hit and some connections are not represented. Each `items[]` row is one PID: `listen_tcp` / `listen_udp` are sorted, deduped local ports the process is listening on, `est_out` / `est_in` count outbound vs inbound ESTABLISHED TCP connections (inbound = peer connected to one of our listeners; outbound = we connected to a peer), `udp_sockets` counts UDP sockets without a peer (UDP is connectionless — this is "how many open UDP ports this process holds"), `top_remote_ports` is the most-frequent remote ports for outbound connections capped at 5 entries (so the UI can spot "talking to a lot of :443" patterns). Listening sockets and processes with no sockets are skipped — empty `items[]` is normal on a quiet host. Aggregating server-side keeps the wire payload bounded (≤50 rows in practice) regardless of connection count.
+- **`ports`**: per-process aggregate of open sockets. Refreshed every `--ports-interval` (default 10s) in streaming mode and re-emitted unchanged in between — `collected_ts` is the wall-clock when the snapshot was actually built and lets the client render staleness. Omitted when `--no-ports` is set, and when no run has ended yet. On macOS, the sampler reads the sockets with libproc (`proc_info`, no cgo). When libproc fails as a whole, it runs `lsof -b -w -S 2` and kills it at the time limit of 15 s. The sampler never uses gopsutil's `lsof` call, because `lsof` waits for each stuck NFS mount. `root` mirrors `procs.root` (matters because non-root on Linux can see system-wide listeners but PIDs for *other users'* sockets come back as 0). `total` is the number of connections that the sampler read; `truncated=true` when `max_conn` was hit and some connections are not represented. Each `items[]` row is one PID: `listen_tcp` / `listen_udp` are sorted, deduped local ports the process is listening on, `est_out` / `est_in` count outbound vs inbound ESTABLISHED TCP connections (inbound = peer connected to one of our listeners; outbound = we connected to a peer), `udp_sockets` counts UDP sockets without a peer (UDP is connectionless — this is "how many open UDP ports this process holds"), `top_remote_ports` is the most-frequent remote ports for outbound connections capped at 5 entries (so the UI can spot "talking to a lot of :443" patterns). Listening sockets and processes with no sockets are skipped — empty `items[]` is normal on a quiet host. Aggregating server-side keeps the wire payload bounded (≤50 rows in practice) regardless of connection count.
 
 Omitted fields for v1: per-CPU breakdown, temperature, GPU, sensors, per-process network bytes (not exposed by Linux or macOS kernels without root + eBPF / private frameworks). Per-process disk I/O **is** included but may be `null` per-row on Linux without `CAP_SYS_PTRACE` and is always `null` on macOS.
 
@@ -631,10 +643,11 @@ Running as the SSH-authenticated **non-root** user:
 │       └── main.go              # CLI (urfave/cli), mode dispatch, JSON emit
 ├── internal/
 │   ├── attrib/                  # AI session attribution: engine, env allow-list, detail cache, agent and driver profiles
-│   ├── collect/                 # gopsutil wrappers: cpu, mem, disk, net, host, proc, ports, health
+│   ├── collect/                 # gopsutil wrappers: cpu, mem, disk, net, host, proc, ports (libproc on macOS), health
 │   ├── proctree/                # one-pass process table (pid, ppid, name, start, uid, tty) and tree queries
 │   ├── push/                    # push mode and disk scan jobs (experimental)
 │   ├── scan/                    # scan mode: walker, prune, categories, cleanup rules
+│   ├── tier/                    # runner for tier-2 collectors: wait, last good value, skipped entry
 │   └── version/
 │       └── version.go           # ldflags-injected Version + SHA
 ├── pkg/

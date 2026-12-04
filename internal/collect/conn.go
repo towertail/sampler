@@ -1,12 +1,12 @@
 package collect
 
 import (
+	"context"
 	"maps"
 	"slices"
 	"sort"
 	"time"
 
-	"github.com/shirou/gopsutil/v4/net"
 	"github.com/shirou/gopsutil/v4/process"
 	"github.com/towertail/sampler/pkg/schema"
 )
@@ -30,8 +30,8 @@ const DefaultPortsMaxConn = 2000
 const DefaultPortsInterval = 10 * time.Second
 
 // Ports collects open sockets and aggregates them per-PID. maxConn caps
-// the underlying gopsutil call so a host with thousands of connections
-// can't stall the sampler. When the cap is hit, the returned PortList
+// the socket count so a host with thousands of connections can't stall
+// the sampler. ctx cancels a hung read. When the cap is hit, the returned PortList
 // has Truncated=true.
 //
 // Process names/users are looked up with gopsutil/process for any PID
@@ -40,7 +40,7 @@ const DefaultPortsInterval = 10 * time.Second
 //
 // Listening sockets and outbound connections are reported separately
 // per process; processes with no sockets are dropped from the output.
-func Ports(maxConn int) (schema.PortList, []string) {
+func Ports(ctx context.Context, maxConn int) (schema.PortList, []string) {
 	if maxConn <= 0 {
 		maxConn = DefaultPortsMaxConn
 	}
@@ -52,23 +52,10 @@ func Ports(maxConn int) (schema.PortList, []string) {
 		Items:       []schema.PortItem{},
 	}
 
-	// "inet" = TCP+UDP, IPv4+IPv6. One call covers everything we want.
-	// Linux and Windows implement ConnectionsMax (which short-circuits
-	// once the cap is hit); Darwin/BSD return "not implemented" for it,
-	// so fall back to plain Connections() + manual slice. The Darwin
-	// path uses lsof under the hood — measure cost in practice; if it
-	// becomes a problem the workaround is per-PID enumeration.
-	conns, err := net.ConnectionsMax("inet", maxConn)
-	if err != nil || len(conns) == 0 {
-		// Either unimplemented (Darwin/BSD) or a real error. Try the
-		// plain call and treat its error as authoritative — if both
-		// fail we surface the second one.
-		var err2 error
-		conns, err2 = net.Connections("inet")
-		if err2 != nil {
-			errs = append(errs, "net.Connections: "+err2.Error())
-			return list, errs
-		}
+	conns, err := connections(ctx, maxConn)
+	if err != nil {
+		errs = append(errs, "net.Connections: "+err.Error())
+		return list, errs
 	}
 	list.Total = len(conns)
 	if len(conns) >= maxConn {

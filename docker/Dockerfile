@@ -14,4 +14,4 @@ RUN CGO_ENABLED=0 go build \
 FROM gcr.io/distroless/static-debian12:nonroot
 COPY --from=build /out/towertail-sampler /usr/local/bin/towertail-sampler
 ENTRYPOINT ["/usr/local/bin/towertail-sampler"]
-CMD ["push", "--interval", "30s"]
+CMD ["push", "--interval", "10s"]

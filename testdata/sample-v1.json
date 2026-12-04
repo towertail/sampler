@@ -34,7 +34,7 @@
     "total": 0
   },
   "disks": [
-    { "mount": "/",     "fs": "ext4", "used": 42949672960, "total": 107374182400, "inodes_used": 1546048, "inodes_total": 60923904 },
+    { "mount": "/",     "fs": "ext4", "used": 42949672960, "total": 107374182400, "inodes_used": 1546048, "inodes_total": 60923904, "volumes": ["/mnt/shared"] },
     { "mount": "/data", "fs": "xfs",  "used": 17179869184, "total": 53687091200 }
   ],
   "disk_io": {
@@ -118,5 +118,8 @@
       }
     ]
   },
+  "skipped": [
+    { "collector": "ports", "reason": "timeout", "last_ts": "2026-04-20T19:41:55.001Z" }
+  ],
   "errors": []
 }

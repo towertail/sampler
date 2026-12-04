@@ -98,7 +98,7 @@ func TestStartTokenFromStdin(t *testing.T) {
 		t.Fatalf("token = %q, %v", tok, err)
 	}
 	cfg, err := h.LoadConfig()
-	if err != nil || cfg.Endpoint != "https://x.test" || cfg.Interval != 30*time.Second {
+	if err != nil || cfg.Endpoint != "https://x.test" || cfg.Interval != 10*time.Second {
 		t.Fatalf("config = %+v, %v", cfg, err)
 	}
 	if b, _ := os.ReadFile(h.ConfigPath()); strings.Contains(string(b), "tt_abc") {
@@ -559,7 +559,7 @@ func TestPushAppliesProcCwdFromReply(t *testing.T) {
 	var smu sync.Mutex
 	var samples []schema.Sample
 	var offAtStart []bool
-	fn := sw.sampleFn(options{noPorts: true, topN: 20, procScanMax: collect.DefaultProcScanMax}, nil, nil)
+	fn := sw.sampleFn(newSampler(options{noPorts: true, topN: 20, procScanMax: collect.DefaultProcScanMax}, nil, true))
 	cfg := push.Config{
 		Endpoint: srv.URL, Token: "tok", Interval: 300 * time.Millisecond,
 		FlushInterval: 10 * time.Millisecond, BatchSize: 1, OnProcCwd: sw.Apply,
@@ -704,7 +704,7 @@ func TestPushSamplesHaveAgents(t *testing.T) {
 	ag := newAgentState(true, false)
 	defer ag.close()
 	sw := newProcCwdSwitch(false, nil, io.Discard)
-	fn := sw.sampleFn(options{noPorts: true, topN: 20, procScanMax: collect.DefaultProcScanMax}, nil, ag)
+	fn := sw.sampleFn(newSampler(options{noPorts: true, topN: 20, procScanMax: collect.DefaultProcScanMax}, ag, true))
 	ctx, cancel := context.WithCancel(context.Background())
 	done := make(chan struct{})
 	go func() {

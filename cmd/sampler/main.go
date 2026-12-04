@@ -15,7 +15,6 @@ import (
 
 	"github.com/towertail/sampler/internal/collect"
 	"github.com/towertail/sampler/internal/daemon"
-	"github.com/towertail/sampler/internal/proctree"
 	"github.com/towertail/sampler/internal/push"
 	"github.com/towertail/sampler/internal/scan"
 	"github.com/towertail/sampler/internal/version"
@@ -36,28 +35,6 @@ type options struct {
 	maxRuntime    time.Duration
 	portsInterval time.Duration
 	portsMax      int
-}
-
-// portCache holds the last ports snapshot in streaming mode so the
-// sampler can re-emit it on intermediate ticks. The collector is the
-// most expensive thing the sampler does on Linux (walks /proc/<pid>/fd/*),
-// so refreshing every 10s instead of every 1s tick is a 10x cost cut on
-// busy hosts. Stale-but-present is better than missing — the client
-// reads `collected_ts` to render staleness.
-type portCache struct {
-	last        *schema.PortList
-	lastErrs    []string
-	lastRefresh time.Time
-}
-
-func (pc *portCache) get(now time.Time, every time.Duration, max int) (*schema.PortList, []string) {
-	if pc.last == nil || now.Sub(pc.lastRefresh) >= every {
-		p, errs := collect.Ports(max)
-		pc.last = &p
-		pc.lastErrs = errs
-		pc.lastRefresh = now
-	}
-	return pc.last, pc.lastErrs
 }
 
 // run is kept as the legacy test surface (main_test.go calls it).
@@ -139,7 +116,7 @@ func newCLI(stdout, stderr io.Writer) *cli.Command {
 					&cli.StringFlag{Name: "endpoint", Usage: "server base URL", Required: true, Sources: cli.EnvVars("TOWERTAIL_ENDPOINT")},
 					&cli.StringFlag{Name: "token", Usage: "sampler bearer token", Sources: cli.EnvVars("TOWERTAIL_TOKEN")},
 					&cli.StringFlag{Name: "token-file", Usage: "file containing the bearer token"},
-					&cli.DurationFlag{Name: "interval", Value: 30 * time.Second, Usage: "sample cadence"},
+					&cli.DurationFlag{Name: "interval", Value: push.DefaultInterval, Usage: "sample cadence"},
 					&cli.DurationFlag{Name: "flush", Value: 5 * time.Second, Usage: "max flush period"},
 					&cli.IntFlag{Name: "batch", Value: 10, Usage: "max samples per batch"},
 					&cli.IntFlag{Name: "buffer", Value: 1000, Usage: "ring buffer size"},
@@ -168,10 +145,6 @@ func newCLI(stdout, stderr io.Writer) *cli.Command {
 						Insecure:      c.Bool("insecure"),
 						UserAgent:     userAgent(),
 					}
-					// Push mode is a long-lived loop too — use a port cache so
-					// the expensive ports collector runs every ports-interval
-					// rather than every sample.
-					pc := &portCache{}
 					var ag *agentState
 					if !opts.noAgents {
 						ag = newAgentState(true, false)
@@ -182,7 +155,7 @@ func newCLI(stdout, stderr io.Writer) *cli.Command {
 					if ag != nil {
 						pcfg.AgentDetail = ag.detailFn(sw)
 					}
-					return runPush(ctx, pcfg, sw.sampleFn(opts, pc, ag), daemon.Home{}, nil, stderr)
+					return runPush(ctx, pcfg, sw.sampleFn(newSampler(opts, ag, true)), daemon.Home{}, nil, stderr)
 				},
 			},
 			{
@@ -320,7 +293,7 @@ func runRoot(ctx context.Context, c *cli.Command, stdout io.Writer) error {
 // runSelfCheck collects one sample without ports, discards it and prints ok.
 func runSelfCheck(w io.Writer) {
 	opts := options{procScanMax: collect.DefaultProcScanMax, noPorts: true}
-	_ = buildSample(&opts, 50*time.Millisecond, nil, nil)
+	_ = newSampler(opts, nil, false).build(50*time.Millisecond, false)
 	fmt.Fprintln(w, "ok")
 }
 
@@ -330,13 +303,13 @@ func printVersion(w io.Writer) {
 }
 
 func runOnce(opts options, stdout io.Writer) error {
-	// One-shot: always do a fresh ports scan, no cache. The
-	// --ports-interval flag is meaningful only in streaming mode.
+	// One-shot: always do a fresh ports scan. The --ports-interval
+	// flag is meaningful only in streaming mode.
 	var ag *agentState
 	if !opts.noAgents {
 		ag = newAgentState(false, true)
 	}
-	s := buildSample(&opts, collect.SampleWindow, nil, ag)
+	s := newSampler(opts, ag, false).build(collect.SampleWindow, opts.noProcCwd)
 	err := writeJSON(stdout, s)
 	if ag != nil {
 		ag.close()
@@ -373,20 +346,18 @@ func runStream(ctx context.Context, opts options, stdout io.Writer) error {
 		defer t.Stop()
 	}
 
-	// Per-process ports refresh out-of-band from the main tick (default
-	// every 10s). Cache the snapshot and re-emit it unchanged on
-	// intermediate ticks so a freshly-attached client gets data within
-	// one tick instead of waiting up to ports-interval.
-	pc := &portCache{}
-
 	var ag *agentState
 	if !opts.noAgents {
 		ag = newAgentState(true, false)
 		defer ag.close()
 	}
 
+	// The ports runner runs every ports-interval. The ticks between
+	// repeat its snapshot, so a new client gets data within one tick.
+	smp := newSampler(opts, ag, true)
+
 	// Emit the first sample immediately.
-	s := buildSample(&opts, collect.SampleWindow, pc, ag)
+	s := smp.build(collect.SampleWindow, opts.noProcCwd)
 	if err := writeJSON(stdout, s); err != nil {
 		return err
 	}
@@ -399,114 +370,12 @@ func runStream(ctx context.Context, opts options, stdout io.Writer) error {
 		case <-sig:
 			return nil
 		case <-ticker.C:
-			s := buildSample(&opts, collect.SampleWindow, pc, ag)
+			s := smp.build(collect.SampleWindow, opts.noProcCwd)
 			if err := writeJSON(stdout, s); err != nil {
 				return err
 			}
 		}
 	}
-}
-
-// buildSample collects one sample. A nil ag leaves out the agents block.
-func buildSample(opts *options, window time.Duration, pc *portCache, ag *agentState) schema.Sample {
-	var (
-		wg                        sync.WaitGroup
-		c                         schema.CPUInfo
-		dio                       schema.DiskIOInfo
-		p                         schema.ProcList
-		cpuErrs, ioErrs, procErrs []string
-		use                       map[int32]proctree.Usage
-	)
-	// The three waits run at the same time.
-	wg.Add(1)
-	go func() {
-		defer wg.Done()
-		c, cpuErrs = collect.CPU(window)
-	}()
-	if !opts.noDisk {
-		wg.Add(1)
-		go func() {
-			defer wg.Done()
-			dio, ioErrs = collect.DiskIO(window)
-		}()
-	}
-	if !opts.noProc {
-		wg.Add(1)
-		go func() {
-			defer wg.Done()
-			p, use, procErrs = collect.Proc(collect.ProcOptions{Window: window, TopN: opts.topN, ScanMax: opts.procScanMax, NoCwd: opts.noProcCwd})
-		}()
-	}
-	wg.Wait()
-
-	var allErrs []string
-	h, errs := collect.Host()
-	allErrs = append(allErrs, errs...)
-	allErrs = append(allErrs, cpuErrs...)
-
-	m, sw, errs := collect.Mem()
-	allErrs = append(allErrs, errs...)
-
-	s := schema.Sample{
-		V:    schema.SchemaVersion,
-		TS:   schema.FormatTS(time.Now()),
-		Host: h,
-		CPU:  c,
-		Mem:  m,
-		Swap: sw,
-	}
-
-	if !opts.noDisk {
-		ds, errs := collect.Disk()
-		allErrs = append(allErrs, errs...)
-		s.Disks = &ds
-		allErrs = append(allErrs, ioErrs...)
-		s.DiskIO = &dio
-	}
-
-	if !opts.noNet {
-		n, errs := collect.Net()
-		allErrs = append(allErrs, errs...)
-		s.Net = &n
-	}
-
-	if !opts.noHealth {
-		h, errs := collect.Health()
-		allErrs = append(allErrs, errs...)
-		s.Health = &h
-	}
-
-	if !opts.noProc {
-		allErrs = append(allErrs, procErrs...)
-		s.Procs = &p
-		if ag != nil && !opts.noAgents && !p.Skipped {
-			list, errs := ag.sample(context.Background(), s.Procs, use, opts.noProcCwd)
-			allErrs = append(allErrs, errs...)
-			s.Agents = list
-		}
-	}
-
-	if !opts.noPorts {
-		if pc != nil {
-			every := opts.portsInterval
-			if every <= 0 {
-				every = collect.DefaultPortsInterval
-			}
-			p, errs := pc.get(time.Now(), every, opts.portsMax)
-			allErrs = append(allErrs, errs...)
-			s.Ports = p
-		} else {
-			p, errs := collect.Ports(opts.portsMax)
-			allErrs = append(allErrs, errs...)
-			s.Ports = &p
-		}
-	}
-
-	if allErrs == nil {
-		allErrs = []string{}
-	}
-	s.Errors = allErrs
-	return s
 }
 
 // stdin is read by the scan command. A scan stops on EOF. Tests set it.
