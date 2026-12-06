@@ -21,6 +21,7 @@ var agentDetailOmits = map[string]bool{
 	"chain[].write_bytes": true,
 	"chain[].read_bps":    true,
 	"chain[].write_bps":   true,
+	"chain[].gpu_pct":     true,
 	"chain[].state":       true,
 	"chain[].parent":      true,
 	"chain[].agent_pid":   true,
@@ -28,6 +29,7 @@ var agentDetailOmits = map[string]bool{
 	"tree[].write_bytes":  true,
 	"tree[].read_bps":     true,
 	"tree[].write_bps":    true,
+	"tree[].gpu_pct":      true,
 	"tree[].state":        true,
 	"tree[].parent":       true,
 }

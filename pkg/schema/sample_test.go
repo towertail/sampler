@@ -90,6 +90,18 @@ func TestProcSampleFolderKeysOmitWhenEmpty(t *testing.T) {
 	}
 }
 
+func TestProcSampleGPUPctOmit(t *testing.T) {
+	b, _ := json.Marshal(ProcSample{PID: 1, Name: "x"})
+	if strings.Contains(string(b), "gpu_pct") {
+		t.Errorf("nil GPUPct has a key: %s", b)
+	}
+	zero := 0.0
+	b, _ = json.Marshal(ProcSample{PID: 1, Name: "x", GPUPct: &zero})
+	if !strings.Contains(string(b), `"gpu_pct":0`) {
+		t.Errorf("zero GPUPct has no key: %s", b)
+	}
+}
+
 func TestProcSampleAgentPIDOmit(t *testing.T) {
 	b, _ := json.Marshal(ProcSample{PID: 1, Name: "x"})
 	if strings.Contains(string(b), "agent_pid") {

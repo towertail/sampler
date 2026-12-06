@@ -70,7 +70,7 @@ func TestUnionTopNDedups(t *testing.T) {
 		{PID: 3, CPUPct: 10, RSS: 1000}, // top by RSS, not by CPU
 		{PID: 4, CPUPct: 5, RSS: 5},     // neither
 	}
-	out := unionTopN(items, 2, 0)
+	out := unionTopN(items, 2, 0, 0)
 	// top CPU: [1, 2]; top RSS: [3, 2] → union [1,2,3], size 3.
 	if len(out) != 3 {
 		t.Fatalf("expected 3 unique items, got %d: %+v", len(out), out)
@@ -113,7 +113,7 @@ func TestUnionTopNAddsTopIO(t *testing.T) {
 		{PID: 4, CPUPct: 1, RSS: 1, ReadBps: ptr(100)},
 		{PID: 5, CPUPct: 1, RSS: 1, WriteBps: ptr(10)},
 	}
-	out := unionTopN(items, 1, 2)
+	out := unionTopN(items, 1, 2, 0)
 	got := map[int32]bool{}
 	for _, p := range out {
 		got[p.PID] = true
@@ -131,7 +131,7 @@ func TestUnionTopNSkipsRowsWithoutIO(t *testing.T) {
 		{PID: 3, ReadBps: ptr(0), WriteBps: ptr(0)},
 		{PID: 4},
 	}
-	out := unionTopN(items, 1, 10)
+	out := unionTopN(items, 1, 10, 0)
 	if len(out) != 1 || out[0].PID != 1 {
 		t.Fatalf("want only PID 1, got %+v", out)
 	}
@@ -142,7 +142,7 @@ func TestUnionTopNDedupsIO(t *testing.T) {
 		{PID: 1, CPUPct: 90, RSS: 100, ReadBps: ptr(1000)},
 		{PID: 2, CPUPct: 1, RSS: 1},
 	}
-	out := unionTopN(items, 1, 5)
+	out := unionTopN(items, 1, 5, 0)
 	if len(out) != 1 {
 		t.Fatalf("want 1 item, got %+v", out)
 	}

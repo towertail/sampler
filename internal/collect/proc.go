@@ -26,6 +26,10 @@ const DefaultProcTopN = 40
 // to the top N by CPU% and by RSS.
 const DefaultProcTopIO = 10
 
+// DefaultProcTopGPU is the number of rows that the top by GPU% adds to
+// the top N by CPU% and by RSS.
+const DefaultProcTopGPU = 5
+
 // ProcOptions are the inputs of Proc.
 type ProcOptions struct {
 	// Window is the time between the two snapshots.
@@ -59,8 +63,8 @@ type gopsProc struct{ *process.Process }
 func (p gopsProc) PID() int32 { return p.Pid }
 
 // Proc enumerates processes and returns the union of the top N by CPU%,
-// the top N by RSS and the top DefaultProcTopIO by I/O rate, deduped by
-// PID. The caller should use DefaultProcTopN as the default TopN. When the host has
+// the top N by RSS, the top DefaultProcTopIO by I/O rate and the top
+// DefaultProcTopGPU by GPU%, deduped by PID. The caller should use DefaultProcTopN as the default TopN. When the host has
 // more than ScanMax processes, Proc returns only the count with Skipped
 // set.
 //
@@ -99,6 +103,7 @@ func ProcPIDs(o ProcOptions, pids []int32) (schema.ProcList, []string) {
 		}
 		return out, nil
 	})
+	scan.gpu = nil    // agent detail rows need no GPU
 	scan.selfPID = -1 // the caller asked for these pids, so none is hidden
 	list, _, errs := scan.run()
 	return list, errs
@@ -112,6 +117,7 @@ func newProcScan(o ProcOptions, list func() ([]procInfo, error)) procScan {
 		sleep:   time.Sleep,
 		repos:   newRepoFinder(repoBudget),
 		selfPID: int32(os.Getpid()),
+		gpu:     newGPUReader(),
 	}
 }
 
@@ -122,6 +128,7 @@ type procScan struct {
 	sleep   func(time.Duration)
 	repos   *repoFinder
 	selfPID int32
+	gpu     gpuReader // nil: no GPU data
 }
 
 // procSnap is the first snapshot of one process.
@@ -153,6 +160,15 @@ func (s procScan) run() (schema.ProcList, map[int32]proctree.Usage, []string) {
 		return list, nil, errs
 	}
 
+	// The GPU reads surround the CPU window. A failed read leaves GPUPct nil.
+	var gpuA gpuReading
+	gpuOK := s.gpu != nil
+	if gpuOK {
+		if gpuA, gpuOK = s.readGPU(&errs); !gpuOK {
+			gpuA = gpuReading{}
+		}
+	}
+
 	// First pass: snapshot CPU times and I/O counters. The sampler hides
 	// itself: it would always rank near the top for the work it does in
 	// the window. The filter matches the PID and the name, so a stray
@@ -182,6 +198,13 @@ func (s procScan) run() (schema.ProcList, map[int32]proctree.Usage, []string) {
 
 	s.sleep(s.opts.Window)
 
+	var gpuPct map[int32]float64
+	if gpuOK {
+		if gpuB, ok := s.readGPU(&errs); ok {
+			gpuPct = gpuPercents(gpuA, gpuB)
+		}
+	}
+
 	items := make([]schema.ProcSample, 0, len(firsts))
 	byPID := make(map[int32]procInfo, len(firsts))
 	for _, f := range firsts {
@@ -204,6 +227,9 @@ func (s procScan) run() (schema.ProcList, map[int32]proctree.Usage, []string) {
 			PID:    f.p.PID(),
 			Name:   names[f.p.PID()],
 			CPUPct: cpuPct,
+		}
+		if v, ok := gpuPct[f.p.PID()]; ok {
+			item.GPUPct = &v
 		}
 		if mi, err := f.p.MemoryInfo(); err == nil && mi != nil {
 			item.RSS = int64(mi.RSS)
@@ -235,7 +261,7 @@ func (s procScan) run() (schema.ProcList, map[int32]proctree.Usage, []string) {
 	}
 
 	if s.opts.TopN > 0 && len(items) > s.opts.TopN {
-		items = unionTopN(items, s.opts.TopN, DefaultProcTopIO)
+		items = unionTopN(items, s.opts.TopN, DefaultProcTopIO, DefaultProcTopGPU)
 	}
 
 	// Detail pass: best-effort fields for the kept rows only. Do not grow
@@ -296,11 +322,22 @@ func (s procScan) run() (schema.ProcList, map[int32]proctree.Usage, []string) {
 	return list, use, errs
 }
 
-// unionTopN returns the union of the top n by CPU%, the top n by RSS and
-// the top ioN by I/O rate, deduped by PID. A row without an I/O rate, or
-// with a zero rate, does not count for the I/O ranking. Size is between
-// n and 2n+ioN.
-func unionTopN(items []schema.ProcSample, n, ioN int) []schema.ProcSample {
+// readGPU reads the GPU clients and stamps the reading. A failure adds
+// one line to errs.
+func (s procScan) readGPU(errs *[]string) (gpuReading, bool) {
+	clients, err := s.gpu.ReadGPU()
+	if err != nil {
+		*errs = append(*errs, "gpu: "+err.Error())
+		return gpuReading{}, false
+	}
+	return gpuReading{At: s.now(), Clients: clients}, true
+}
+
+// unionTopN returns the union of the top n by CPU%, the top n by RSS, the
+// top ioN by I/O rate and the top gpuN by GPU%, deduped by PID. A row
+// without a rate, or with a zero rate, does not count for the I/O or GPU
+// ranking. Size is between n and 2n+ioN+gpuN.
+func unionTopN(items []schema.ProcSample, n, ioN, gpuN int) []schema.ProcSample {
 	byCPU := make([]schema.ProcSample, len(items))
 	byRSS := make([]schema.ProcSample, len(items))
 	copy(byCPU, items)
@@ -310,8 +347,8 @@ func unionTopN(items []schema.ProcSample, n, ioN int) []schema.ProcSample {
 	if n > len(byCPU) {
 		n = len(byCPU)
 	}
-	seen := make(map[int32]struct{}, 2*n+ioN)
-	out := make([]schema.ProcSample, 0, 2*n+ioN)
+	seen := make(map[int32]struct{}, 2*n+ioN+gpuN)
+	out := make([]schema.ProcSample, 0, 2*n+ioN+gpuN)
 	add := func(p schema.ProcSample) {
 		if _, dup := seen[p.PID]; dup {
 			return
@@ -334,6 +371,18 @@ func unionTopN(items []schema.ProcSample, n, ioN int) []schema.ProcSample {
 		}
 		sort.SliceStable(byIO, func(i, j int) bool { return ioRate(byIO[i]) > ioRate(byIO[j]) })
 		for _, p := range byIO[:min(ioN, len(byIO))] {
+			add(p)
+		}
+	}
+	if gpuN > 0 {
+		byGPU := make([]schema.ProcSample, 0, len(items))
+		for _, p := range items {
+			if p.GPUPct != nil && *p.GPUPct > 0 {
+				byGPU = append(byGPU, p)
+			}
+		}
+		sort.SliceStable(byGPU, func(i, j int) bool { return *byGPU[i].GPUPct > *byGPU[j].GPUPct })
+		for _, p := range byGPU[:min(gpuN, len(byGPU))] {
 			add(p)
 		}
 	}
