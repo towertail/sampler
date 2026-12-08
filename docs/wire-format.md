@@ -491,7 +491,7 @@ One JSON object per sample. Newline-delimited in streaming mode. Fields are stab
 ### Field notes
 
 - **`ts`**: RFC 3339 with millisecond precision, always UTC (`Z`). The host sets this; the Mac app trusts it for in-sample delta math but uses its own `Date()` for store keys (hosts can drift).
-- **`cpu.pct`**: aggregate across cores, 0–100 (not 0–1). Computed as a 500 ms delta inside the sampler so one-shot mode doesn't need prior state.
+- **`cpu.pct`**: aggregate across cores, 0–100 (not 0–1). Computed as a 500 ms delta inside the sampler so one-shot mode doesn't need prior state.  On macOS the sampler adds the per-core counters for `cpu.pct` and the `*_ms` counters, because the host-wide counter updates late and gives false 0% values.
 - **`cpu.load_1` / `load_5` / `load_15`**: UNIX load average. **Always `0` on Windows** — Windows has no native load-average metric (no `/proc/loadavg` equivalent, no `sysctl vm.loadavg`). The Mac/Windows clients render "—" when all three are zero AND the host is `os=windows`.
 - **`mem.used`**: `total - available` on Linux, `app + wired + compressed` on Darwin. Excludes cached/inactive so the percentage matches what a human would call "memory in use."
 - **`disks`**: one object per local mount. If `--no-disk` is set, omit the array entirely (not `[]`). The sampler skips these mounts:
