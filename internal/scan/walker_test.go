@@ -404,3 +404,27 @@ func BenchmarkWalkerUpdate(b *testing.B) {
 		}
 	})
 }
+
+// TestWalkerFingerprint checks that the walk keeps the dev, inode and
+// mtime of each folder, also for a racy change.
+func TestWalkerFingerprint(t *testing.T) {
+	if runtime.GOOS == "windows" {
+		t.Skip("no device and inode on Windows")
+	}
+	root := tempRoot(t)
+	writeFile(t, filepath.Join(root, "a", "f"), 100)
+	tree, err := NewWalker(Options{Root: root}).Run(context.Background(), nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, p := range []string{root, filepath.Join(root, "a")} {
+		st, err := lstat(p)
+		if err != nil {
+			t.Fatal(err)
+		}
+		want := schema.Fingerprint{Dev: st.dev, Ino: st.ino, Kind: schema.FingerprintDir, Mtime: st.mtimeNs / int64(time.Second)}
+		if got := tree.fingerprint(tree.find(p)); got != want || got.Ino == 0 || got.Mtime == 0 {
+			t.Errorf("%s: fingerprint %+v, want %+v", p, got, want)
+		}
+	}
+}

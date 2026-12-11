@@ -25,8 +25,8 @@ func dump(t *Tree) string {
 			globs = append(globs, fmt.Sprintf("%s=%d", g, n))
 		}
 		sort.Strings(globs)
-		fmt.Fprintf(&b, "%s own=%d files=%d newest=%d marks=%d noaccess=%v stamp=%d/%d/%d big=%v globs=%v\n",
-			t.Path(d), d.own, d.ownFiles, d.newest, d.marks, d.noAccess, d.mtimeNs, d.ctimeNs, d.ino, d.big, globs)
+		fmt.Fprintf(&b, "%s own=%d files=%d newest=%d marks=%d noaccess=%v stamp=%d/%d/%d fp=%d/%d big=%v globs=%v\n",
+			t.Path(d), d.own, d.ownFiles, d.newest, d.marks, d.noAccess, d.mtimeNs, d.ctimeNs, d.ino, d.dev, d.mtime, d.big, globs)
 		kids := append([]*Dir(nil), d.kids...)
 		sort.Slice(kids, func(i, j int) bool { return kids[i].name < kids[j].name })
 		for _, k := range kids {

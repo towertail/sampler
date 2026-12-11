@@ -17,7 +17,7 @@ const maxIndexDirs = 2_000_000
 
 // indexVersion changes when the index file changes. A file of another
 // version is not usable.
-const indexVersion = 1
+const indexVersion = 2
 
 var (
 	ErrIndexBad      = errors.New("scan: index is not usable")
@@ -75,6 +75,8 @@ type indexDir struct {
 	MtimeNs  int64
 	CtimeNs  int64
 	Ino      uint64
+	Dev      uint64
+	Mtime    int64
 	Big      []indexBig
 	Globs    map[string]int64
 }
@@ -125,6 +127,7 @@ func (s *IndexStore) Load(root string) (*Tree, IndexMeta, error) {
 		d.own, d.ownFiles, d.newest = x.Own, x.OwnFiles, x.Newest
 		d.marks, d.noAccess, d.globs = x.Marks, x.NoAccess, x.Globs
 		d.mtimeNs, d.ctimeNs, d.ino = x.MtimeNs, x.CtimeNs, x.Ino
+		d.dev, d.mtime = x.Dev, x.Mtime
 		for _, b := range x.Big {
 			d.big = append(d.big, File{name: b.Name, bytes: b.Bytes})
 		}
@@ -150,7 +153,7 @@ func (s *IndexStore) Save(t *Tree, meta IndexMeta) error {
 		x := indexDir{
 			Parent: parent, Name: d.name, Own: d.own, OwnFiles: d.ownFiles, Newest: d.newest,
 			Marks: d.marks, NoAccess: d.noAccess, Globs: d.globs,
-			MtimeNs: d.mtimeNs, CtimeNs: d.ctimeNs, Ino: d.ino,
+			MtimeNs: d.mtimeNs, CtimeNs: d.ctimeNs, Ino: d.ino, Dev: d.dev, Mtime: d.mtime,
 		}
 		for _, b := range d.big {
 			x.Big = append(x.Big, indexBig{Name: b.name, Bytes: b.bytes})

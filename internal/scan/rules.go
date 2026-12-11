@@ -2,6 +2,7 @@ package scan
 
 import (
 	"fmt"
+	"maps"
 	"regexp"
 	"sort"
 	"strings"
@@ -30,12 +31,17 @@ type Hit struct {
 }
 
 // Target is one folder to remove, or the files in a folder that match
-// a glob.
+// a glob. Each target gives one plan item.
 type Target struct {
 	Path string
 	// Glob is a file name pattern, for example *.deb. Empty means the
 	// folder itself.
 	Glob string
+	// Action is a known action. Apply sets the tool action of a rule.
+	Action string
+	// FP is the fingerprint of the folder at Path.
+	FP    schema.Fingerprint
+	Bytes int64
 }
 
 // Matcher finds the hits of a rule in a tree.
@@ -51,6 +57,15 @@ type Rule struct {
 	// Globs are the file name patterns that Match reads with
 	// Match.GlobBytes. The walk adds them up.
 	Globs []string
+	// Kind, Regen and Actions go into the rec. The first action is the
+	// action of the items.
+	Kind    string
+	Regen   string
+	Actions []string
+	// Tool is a known action that runs a tool, for example
+	// docker_prune_images. Each target of the rule then gives an item
+	// with that action, and the target path is for size only.
+	Tool string
 }
 
 // RuleSet is the rules for one OS and the paths that no rule can touch.
@@ -60,6 +75,17 @@ type RuleSet struct {
 	// Never holds paths. A target in or above one of them is dropped.
 	Never []string
 }
+
+// Action lists of the rules. The first action is the action of the
+// items, so it must be the action that the matcher sets.
+var (
+	actTree     = []string{schema.ActionDeleteTree}
+	actContents = []string{schema.ActionDeleteContents}
+	actGlob     = []string{schema.ActionDeleteGlob}
+	// Go trims entries not used for 5 days by itself, so a trim frees
+	// little. The rule removes the cache and gives the trim as a choice.
+	actGoCache = []string{schema.ActionDeleteTree, schema.ActionGoCacheTrim}
+)
 
 // minRecBytes is the smallest recommendation.
 const minRecBytes = 10_000_000
@@ -114,7 +140,15 @@ func (r RuleSet) Apply(t *Tree, home string, now time.Time) []schema.ScanRec {
 	nodeN := 0
 	for _, rule := range r.Rules {
 		for _, h := range rule.Match(m) {
-			if h.Bytes < minRecBytes || len(h.Targets) == 0 || r.blocked(t, never, h.Targets) {
+			if h.Bytes < minRecBytes || len(h.Targets) == 0 {
+				continue
+			}
+			// A tool item removes no path, so the never list does not apply.
+			if rule.Tool != "" {
+				if r.blocked(t, nil, h.Targets) {
+					continue
+				}
+			} else if r.blocked(t, never, h.Targets) {
 				continue
 			}
 			id := rule.ID
@@ -126,6 +160,9 @@ func (r RuleSet) Apply(t *Tree, home string, now time.Time) []schema.ScanRec {
 				label = h.Label
 			}
 			cmds := sh.Remove(h.Targets, rule.Elevated)
+			if rule.Tool != "" {
+				cmds = []string{sh.Tool(rule.Tool, rule.Elevated)}
+			}
 			rec := schema.ScanRec{
 				ID:       id,
 				Group:    string(rule.Group),
@@ -135,6 +172,12 @@ func (r RuleSet) Apply(t *Tree, home string, now time.Time) []schema.ScanRec {
 				Elevated: rule.Elevated,
 				NodeIDs:  []string{},
 				Cmd:      schema.ScanCmd{Sh: []string{}, Pwsh: []string{}},
+				Kind:     rule.Kind,
+				Regen:    rule.Regen,
+				Actions:  rule.Actions,
+			}
+			if !rule.Elevated {
+				rec.Items = rule.items(id, h.Targets)
 			}
 			if t.OS == "windows" {
 				rec.Cmd.Pwsh = cmds
@@ -166,6 +209,34 @@ func (r RuleSet) Apply(t *Tree, home string, now time.Time) []schema.ScanRec {
 		return recs[i].Bytes > recs[j].Bytes
 	})
 	return recs
+}
+
+// items returns one plan item for each target.
+func (rule Rule) items(recID string, targets []Target) []schema.CleanupItem {
+	out := make([]schema.CleanupItem, 0, len(targets))
+	for i, tg := range targets {
+		it := schema.CleanupItem{
+			ID:     fmt.Sprintf("%s/%d", recID, i+1),
+			Action: tg.Action,
+			Path:   tg.Path,
+			Glob:   tg.Glob,
+			Bytes:  tg.Bytes,
+			FP:     tg.FP,
+		}
+		if rule.Tool != "" {
+			it.Action, it.FP = rule.Tool, schema.Fingerprint{}
+		}
+		// delete_contents removes all entries, also the dot files that
+		// the * of the copy command leaves.
+		if it.Action != schema.ActionDeleteGlob {
+			it.Glob = ""
+		}
+		if spec := schema.KnownActions[it.Action]; len(spec.Defaults) > 0 {
+			it.Params = maps.Clone(spec.Defaults)
+		}
+		out = append(out, it)
+	}
+	return out
 }
 
 // blocked reports whether a target is outside the scan root, or in or
@@ -208,7 +279,21 @@ func wholeDir(p string) Matcher {
 			return nil
 		}
 		full := m.Path(d)
-		return []Hit{{Targets: []Target{{Path: full}}, Nodes: []string{full}, Bytes: d.bytes}}
+		tg := Target{Path: full, Action: schema.ActionDeleteTree, FP: m.t.fingerprint(d), Bytes: d.bytes}
+		return []Hit{{Targets: []Target{tg}, Nodes: []string{full}, Bytes: d.bytes}}
+	}
+}
+
+// toolHit matches the data folder of a tool, for its size only. The
+// rule sets the tool action.
+func toolHit(p string) Matcher {
+	return func(m *Match) []Hit {
+		d := m.Dir(p)
+		if d == nil || d.bytes == 0 {
+			return nil
+		}
+		full := m.Path(d)
+		return []Hit{{Targets: []Target{{Path: full, Bytes: d.bytes}}, Nodes: []string{full}, Bytes: d.bytes}}
 	}
 }
 
@@ -233,7 +318,8 @@ func dirContents(p string) Matcher {
 			return nil
 		}
 		full := m.Path(d)
-		return []Hit{{Targets: []Target{{Path: full, Glob: "*"}}, Nodes: []string{full}, Bytes: d.bytes}}
+		tg := Target{Path: full, Glob: "*", Action: schema.ActionDeleteContents, FP: m.t.fingerprint(d), Bytes: d.bytes}
+		return []Hit{{Targets: []Target{tg}, Nodes: []string{full}, Bytes: d.bytes}}
 	}
 }
 
@@ -249,7 +335,7 @@ func dirGlobs(p string, globs ...string) Matcher {
 		for _, g := range globs {
 			if b := m.GlobBytes(d, g); b > 0 {
 				h.Bytes += b
-				h.Targets = append(h.Targets, Target{Path: full, Glob: g})
+				h.Targets = append(h.Targets, Target{Path: full, Glob: g, Action: schema.ActionDeleteGlob, FP: m.t.fingerprint(d), Bytes: b})
 			}
 		}
 		if h.Bytes == 0 {
@@ -273,7 +359,7 @@ func subtreeGlob(p, glob string) Matcher {
 			if b := m.GlobBytes(d, glob); b > 0 {
 				full := m.Path(d)
 				h.Bytes += b
-				h.Targets = append(h.Targets, Target{Path: full, Glob: glob})
+				h.Targets = append(h.Targets, Target{Path: full, Glob: glob, Action: schema.ActionDeleteGlob, FP: m.t.fingerprint(d), Bytes: b})
 				h.Nodes = append(h.Nodes, full)
 			}
 			for _, k := range d.kids {
@@ -317,7 +403,7 @@ func oldReleases(minDated int) Matcher {
 				var h Hit
 				for _, k := range dated[:len(dated)-keepReleases] {
 					full := m.Path(k)
-					h.Targets = append(h.Targets, Target{Path: full})
+					h.Targets = append(h.Targets, Target{Path: full, Action: schema.ActionDeleteTree, FP: m.t.fingerprint(k), Bytes: k.bytes})
 					h.Nodes = append(h.Nodes, full)
 					h.Bytes += k.bytes
 				}
@@ -360,7 +446,7 @@ func staleNodeModules(age time.Duration) Matcher {
 				}
 				if d.marks&markProject != 0 && k.bytes > 0 && newestOutside(d, k) < limit {
 					full := m.Path(k)
-					h.Targets = append(h.Targets, Target{Path: full})
+					h.Targets = append(h.Targets, Target{Path: full, Action: schema.ActionDeleteTree, FP: m.t.fingerprint(k), Bytes: k.bytes})
 					h.Nodes = append(h.Nodes, full)
 					h.Bytes += k.bytes
 				}
@@ -423,6 +509,26 @@ func (s Shell) Remove(targets []Target, elevated bool) []string {
 		out = append(out, cmd)
 	}
 	return out
+}
+
+// toolCmds are the commands of the tool actions. They are the same in
+// sh and pwsh.
+var toolCmds = map[string]string{
+	schema.ActionDockerPruneImages:  "docker image prune -a -f --filter until=%dh",
+	schema.ActionDockerBuilderPrune: "docker builder prune -f --filter until=%dh",
+}
+
+// Tool returns the command of a tool action with its default params.
+func (s Shell) Tool(action string, elevated bool) string {
+	cmd := fmt.Sprintf(toolCmds[action], schema.KnownActions[action].Defaults[schema.ParamUntilHours])
+	switch {
+	case !elevated:
+	case s.OS == "windows":
+		cmd += "  # admin"
+	default:
+		cmd = "sudo " + cmd
+	}
+	return cmd
 }
 
 func (s Shell) pwshRemove(dir, glob string, elevated bool) string {

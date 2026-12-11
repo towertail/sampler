@@ -85,7 +85,7 @@ Scans the disk usage below a folder. The app starts a scan only when the user as
 
 **Load.** The scan lowers its own priority first: nice 10 and the idle I/O class on Linux, nice 10 on macOS, and the background mode on Windows. It reads folders with at most 8 goroutines. It does not follow symlinks, and it does not cross into another filesystem. On macOS with `--root /`, it enters the data volume through its firmlinks and skips `/System/Volumes/Data`, so each file counts once. A file with more than one hard link counts once.
 
-**Size index.** With `--index`, a scan that did not fail writes the full folder tree of the root to `<index-dir>/<hex of the first 16 bytes of sha256(root)>.gob.gz`. The file has folder names, sizes, file counts, the names and sizes of large files (1 MiB and more, or `--min-bytes` when smaller) and the mtime, ctime and inode of each folder. It has no file content. The folder has mode 0700 and the file has mode 0600. The sampler writes a temp file and renames it. It writes no index for a tree of more than 2 million folders, and then puts the reason in `errors`.
+**Size index.** With `--index`, a scan that did not fail writes the full folder tree of the root to `<index-dir>/<hex of the first 16 bytes of sha256(root)>.gob.gz`. The file has folder names, sizes, file counts, the names and sizes of large files (1 MiB and more, or `--min-bytes` when smaller) and the mtime, ctime, inode and device of each folder. It has no file content. The folder has mode 0700 and the file has mode 0600. The sampler writes a temp file and renames it. It writes no index for a tree of more than 2 million folders, and then puts the reason in `errors`.
 
 **Incremental scan.** With `--mode incremental`, the scan does an `lstat` of each folder of the index. It reads a folder again when its mtime, ctime or inode changed: this shows new, removed and renamed entries. It reads new folders in full and drops folders that are gone. It also does an `lstat` of each large file of a folder with no change, because a file that grows in place (a log, a disk image) does not change its folder. Windows has no ctime and no inode here, so the scan compares only the mtime. A folder that changed less than 2 s before the walk is read again on the next scan, because some filesystems keep coarse times. The result is the same as the result of a full scan, except for a small file that grows in place. These checks catch that:
 
@@ -97,7 +97,7 @@ A full walk in place of an incremental scan is not an error. The result then has
 | `fallback` | Reason |
 |---|---|
 | `no_index` | There is no index of the root. |
-| `index_bad` | The index does not decode, or it has other walk options (another sampler version or `--min-bytes`). |
+| `index_bad` | The index does not decode, it has another index version, or it has other walk options (another sampler version or `--min-bytes`). |
 | `index_old` | The last full walk is older than 7 days. |
 | `root_changed` | The root is on another device than in the index. |
 | `drift` | The gap between `fs.used` and the scanned bytes is too large (see above). |
@@ -178,7 +178,10 @@ Nodes deeper than `--max-depth` have no children.
 ```json
 {"id":"npm-cache","group":"safe","label":"npm cache","path":"~/.npm/_cacache","bytes":524288000,
  "elevated":false,"node_ids":["n6"],
- "cmd":{"sh":["rm -rf -- \"$HOME/.npm/_cacache\""],"pwsh":[]}}
+ "cmd":{"sh":["rm -rf -- \"$HOME/.npm/_cacache\""],"pwsh":[]},
+ "kind":"cache","regen":"download","actions":["delete_tree"],
+ "items":[{"id":"npm-cache/1","action":"delete_tree","path":"/home/dev/.npm/_cacache","bytes":524288000,
+           "fp":{"dev":2049,"ino":1835023,"kind":"dir","size":0,"mtime":1790000000}}]}
 ```
 
 | Key | Meaning |
@@ -190,13 +193,49 @@ Nodes deeper than `--max-depth` have no children.
 | `node_ids` | Ids of the tree nodes that the recommendation covers. Can be empty when the nodes were pruned. |
 | `cmd.sh` | Commands for bash or zsh. Filled on Linux and macOS, `[]` on Windows. |
 | `cmd.pwsh` | Commands for PowerShell. Filled on Windows, `[]` on Linux and macOS. |
+| `kind` | Kind of data: `build_output`, `cache`, `packages`, `images`, `models`, `sdk`, `archive`, `installer` or `logs`. |
+| `regen` | Does a tool make the data again: `yes` (from local sources), `download` (from the network) or `no`. |
+| `actions` | The known actions that fit the data. The first is the action of the items. |
+| `items` | The plan items (see below). An elevated rec has no items. Left out when empty. |
 
-Each command removes one path from the scan. The sampler quotes each path:
+Older samplers leave out `kind`, `regen`, `actions` and `items`. A client must accept a rec without them. A server makes no plan from such a rec.
+
+**Plan items.** Each item is one thing that a cleanup plan can remove. An item never holds shell text. The sampler deletes nothing in scan mode.
+
+| Key | Meaning |
+|---|---|
+| `id` | `<rec id>/<n>`, with `n` from 1. Unique in the result. |
+| `action` | A known action (see below). |
+| `path` | Absolute path. For a tool action it is for display and size only. |
+| `glob` | File name pattern. Only for `delete_glob`. Left out in other cases. |
+| `bytes` | Size that the item frees. For a tool action, the size of the data folder of the tool: an upper limit. |
+| `fp` | Fingerprint of the folder at scan time: `dev`, `ino`, `kind` (`dir` or `file`), `size` (0 for a folder) and `mtime` (Unix seconds). A later order compares it with the path before it removes the path. On Windows `dev` and `ino` are 0. A tool item has all values 0 and `kind` empty. |
+| `params` | Typed params of the action, name to integer. Left out when the action has none. |
+
+| Action | Removes | Params |
+|---|---|---|
+| `delete_tree` | The folder at `path`. | none |
+| `delete_contents` | All entries in the folder at `path`, also dot files. Not the folder. | none |
+| `delete_glob` | The entries in the folder at `path` whose names match `glob`. | none |
+| `go_cache_trim` | The files below `path` not used for `unused_days`. | `unused_days` (7) |
+| `docker_prune_images` | Runs the fixed Docker command for images not used for `until_hours`. Removes no path. | `until_hours` (168) |
+| `docker_builder_prune` | Runs the fixed Docker command for the build cache not used for `until_hours`. Removes no path. | `until_hours` (168) |
+
+`pkg/schema/cleanup.go` holds the list (`KnownActions`). A rule with a tool action is not checked against the never list, because its item removes no path. It is still checked against the root. Its copy command is the fixed tool command, for example `docker image prune -a -f --filter until=168h`.
+
+**Plan digest.** `pkg/cleanup` gives the SHA-256 of a plan (`PlanDigest`). Go, Swift and TypeScript must make the same bytes, so the form is a list of netstrings, not JSON. A netstring is `<decimal UTF-8 byte length>:<bytes>,`. A number is its decimal text, with `-` for a negative value. The form is, in this order:
+
+1. `towertail-cleanup-plan-v1`, the node id, the job id (lowercase UUID text), the item count.
+2. Each item, sorted by `id` (byte order): `id`, `action`, `path`, `glob`, `bytes`, `fp.dev`, `fp.ino`, `fp.kind`, `fp.size`, `fp.mtime`, the param count, then the name and value of each param, sorted by name. A missing `glob` is an empty string.
+
+The digest is the lowercase hex of the SHA-256. `testdata/cleanup-digest-v1.json` holds test vectors: the input, the bytes in hex and the digest. Each release has it as an asset.
+
+Each command removes one path from the scan, or runs the fixed command of a tool action. The sampler quotes each path:
 
 - **sh.** A path below the home folder starts with `"$HOME`. A path with characters other than `A–Z a–z 0–9 . _ / @ % + = : , ~ -` goes in single quotes. A glob stays outside the quotes. Folders use `rm -rf --`. Elevated commands start with `sudo `.
 - **pwsh.** `Remove-Item -LiteralPath "<path>" -Recurse -Force`. A path below the home folder starts with `$env:USERPROFILE`. The sampler escapes `` ` ``, `$`, `"` and the curly double quotes with a backtick. A glob uses `-Path` and `-ErrorAction SilentlyContinue`, and then `[` and `]` in the path are escaped too. Elevated commands end with `  # admin`.
 
-The sampler never recommends a path in or above a path of the never list (trash, Docker data, database data folders, system folders), or a path outside the root. It drops recommendations below 10 MB. The rules are in `internal/scan/<os>_rules.go`.
+The sampler never recommends to remove a path in or above a path of the never list (trash, Docker data, database data folders, system folders), or a path outside the root. It drops recommendations below 10 MB. The rules are in `internal/scan/<os>_rules.go`.
 
 ```json
 {"t":"error","v":1,"message":"lstat /missing: no such file or directory"}
@@ -709,9 +748,11 @@ Running as the SSH-authenticated **non-root** user:
 │   └── version/
 │       └── version.go           # ldflags-injected Version + SHA
 ├── pkg/
+│   ├── cleanup/                 # canonical bytes and digest of a cleanup plan (standard library only)
 │   └── schema/
 │       ├── sample.go            # Sample struct + JSON marshaling (public wire contract)
 │       ├── scan.go              # scan lines (public wire contract)
+│       ├── cleanup.go           # known cleanup actions, plan items, fingerprints (public wire contract)
 │       └── push.go              # push protocol shapes: join, ingest replies, control messages (public wire contract)
 ├── testdata/                    # sample JSON fixtures
 ├── docker/                      # container image for push mode
@@ -729,7 +770,8 @@ The build script iterates the seven triples, runs the Go build, and writes `<tri
 - **macOS integration** has to run on the dev machine directly (no darwin-in-docker). A simple `go test -tags=integration` with `runtime.GOOS == "darwin"` gates.
 - **Schema contract test** in Go: `pkg/schema` decodes `testdata/sample-v1.json` with unknown fields disallowed, encodes it again, and checks that each JSON key of the schema types is in the fixture. `cmd/sampler` builds one live sample and checks that each key is in the fixture.
 - **Agent detail contract test.** `pkg/schema` decodes `testdata/agent-detail-v1.json` with unknown fields disallowed, and checks that the fixture holds each key of `AgentDetail`. The kill tests use fake process tables and, on unix, a process tree that the test starts itself.
-- **Scan contract test.** `internal/scan` makes `testdata/scan-<os>.ndjson` from fake trees (`go test ./internal/scan -run TestGoldenFixtures -update`) and fails when a fixture is out of date. The `testdata/scan-incremental*.ndjson` fixtures are written by hand. `pkg/schema` decodes each line with unknown fields disallowed and checks that the fixtures hold each key of the scan types. The scan tests also run each `sh` command in bash and each `pwsh` command in PowerShell (when it is installed) with awkward folder names.
+- **Scan contract test.** `internal/scan` makes `testdata/scan-<os>.ndjson` from fake trees (`go test ./internal/scan -run TestGoldenFixtures -update`) and fails when a fixture is out of date. The `testdata/scan-incremental*.ndjson` fixtures are written by hand. `pkg/schema` decodes each line with unknown fields disallowed and checks that the fixtures hold each key of the scan types. The scan tests check the plan items of each rec: action, absolute path, fingerprint and bytes. The scan tests also run each `sh` command in bash and each `pwsh` command in PowerShell (when it is installed) with awkward folder names.
+- **Plan digest test.** `pkg/cleanup` checks each vector of `testdata/cleanup-digest-v1.json` (`go test ./pkg/cleanup -update` writes it again). The Mac app and the web app keep a copy and check the same vectors.
 - **Schema contract test** on the client side: decode the same fixture into the client `Sample` type and fail on unknown fields. Each sampler release ships `sample-v1.json`, `agent-detail-v1.json` and the `scan-<os>.ndjson` fixtures as assets for these tests.
 
 ---

@@ -189,6 +189,17 @@ type ScanRec struct {
 	Elevated bool     `json:"elevated"`
 	NodeIDs  []string `json:"node_ids"`
 	Cmd      ScanCmd  `json:"cmd"`
+	// Kind is the kind of data, for example KindCache. Older samplers
+	// leave out Kind, Regen, Actions and Items.
+	Kind string `json:"kind,omitempty"`
+	// Regen tells if a tool makes the data again: RegenYes,
+	// RegenDownload or RegenNo.
+	Regen string `json:"regen,omitempty"`
+	// Actions are the known actions that fit the data. The first is
+	// the action of the items.
+	Actions []string `json:"actions,omitempty"`
+	// Items are the plan items of the rec. An elevated rec has none.
+	Items []CleanupItem `json:"items,omitempty"`
 }
 
 // ScanCmd holds the commands of a recommendation. Each line is one

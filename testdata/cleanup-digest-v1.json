@@ -1,0 +1,142 @@
+{
+  "version": 1,
+  "form": "SHA-256 over netstrings (<decimal UTF-8 byte length>:<bytes>,). Plan: tag towertail-cleanup-plan-v1, node_id, job_id (lowercase UUID text), item count, then each item sorted by id (byte order): id, action, path, glob, bytes, fp.dev, fp.ino, fp.kind, fp.size, fp.mtime, param count, then name and value of each param sorted by name. Numbers are decimal text, with - for a negative value. A missing glob or params is empty or 0.",
+  "vectors": [
+    {
+      "name": "no items",
+      "node_id": "6f1c2a7e-4b8d-4c3e-9a51-0d2b7e9f13a4",
+      "job_id": "b2e4d6f8-1a3c-4e5f-8a9b-0c1d2e3f4a5b",
+      "items": [],
+      "canonical_hex": "32353a746f7765727461696c2d636c65616e75702d706c616e2d76312c33363a36663163326137652d346238642d346333652d396135312d3064326237653966313361342c33363a62326534643666382d316133632d346535662d386139622d3063316432653366346135622c313a302c",
+      "digest": "f5a59d33c1dfa86250c5e904f164e007beaceaa98543b02723949a02e461f3ae"
+    },
+    {
+      "name": "one folder",
+      "node_id": "6f1c2a7e-4b8d-4c3e-9a51-0d2b7e9f13a4",
+      "job_id": "b2e4d6f8-1a3c-4e5f-8a9b-0c1d2e3f4a5b",
+      "items": [
+        {
+          "id": "xcode-derived-data/1",
+          "action": "delete_tree",
+          "path": "/Users/dev/Library/Developer/Xcode/DerivedData",
+          "bytes": 3000000000,
+          "fp": {
+            "dev": 16777230,
+            "ino": 1001,
+            "kind": "dir",
+            "size": 0,
+            "mtime": 1790000000
+          }
+        }
+      ],
+      "canonical_hex": "32353a746f7765727461696c2d636c65616e75702d706c616e2d76312c33363a36663163326137652d346238642d346333652d396135312d3064326237653966313361342c33363a62326534643666382d316133632d346535662d386139622d3063316432653366346135622c313a312c32303a78636f64652d646572697665642d646174612f312c31313a64656c6574655f747265652c34363a2f55736572732f6465762f4c6962726172792f446576656c6f7065722f58636f64652f44657269766564446174612c303a2c31303a333030303030303030302c383a31363737373233302c343a313030312c333a6469722c313a302c31303a313739303030303030302c313a302c",
+      "digest": "2878ed0ce58ea99879e97424d0201eaf7ec506bf1a55d3c92c2541dc1389d787"
+    },
+    {
+      "name": "glob, tool with params, and items out of order",
+      "node_id": "6f1c2a7e-4b8d-4c3e-9a51-0d2b7e9f13a4",
+      "job_id": "b2e4d6f8-1a3c-4e5f-8a9b-0c1d2e3f4a5b",
+      "items": [
+        {
+          "id": "installers/2",
+          "action": "delete_glob",
+          "path": "/Users/dev/Downloads",
+          "glob": "*.pkg",
+          "bytes": 300000000,
+          "fp": {
+            "dev": 16777230,
+            "ino": 1002,
+            "kind": "dir",
+            "size": 0,
+            "mtime": 1790000000
+          }
+        },
+        {
+          "id": "docker-images/1",
+          "action": "docker_prune_images",
+          "path": "/Users/dev/Library/Containers/com.docker.docker/Data/vms/0/data",
+          "bytes": 20000000000,
+          "fp": {
+            "dev": 0,
+            "ino": 0,
+            "kind": "",
+            "size": 0,
+            "mtime": 0
+          },
+          "params": {
+            "until_hours": 168
+          }
+        },
+        {
+          "id": "installers/1",
+          "action": "delete_glob",
+          "path": "/Users/dev/Downloads",
+          "glob": "*.dmg",
+          "bytes": 600000000,
+          "fp": {
+            "dev": 16777230,
+            "ino": 1002,
+            "kind": "dir",
+            "size": 0,
+            "mtime": 1790000000
+          }
+        },
+        {
+          "id": "go-build-cache/1",
+          "action": "go_cache_trim",
+          "path": "/Users/dev/Library/Caches/go-build",
+          "bytes": 2000000000,
+          "fp": {
+            "dev": 16777230,
+            "ino": 1003,
+            "kind": "dir",
+            "size": 0,
+            "mtime": 1790000000
+          },
+          "params": {
+            "b_test": -1,
+            "unused_days": 7
+          }
+        }
+      ],
+      "canonical_hex": "32353a746f7765727461696c2d636c65616e75702d706c616e2d76312c33363a36663163326137652d346238642d346333652d396135312d3064326237653966313361342c33363a62326534643666382d316133632d346535662d386139622d3063316432653366346135622c313a342c31353a646f636b65722d696d616765732f312c31393a646f636b65725f7072756e655f696d616765732c36333a2f55736572732f6465762f4c6962726172792f436f6e7461696e6572732f636f6d2e646f636b65722e646f636b65722f446174612f766d732f302f646174612c303a2c31313a32303030303030303030302c313a302c313a302c303a2c313a302c313a302c313a312c31313a756e74696c5f686f7572732c333a3136382c31363a676f2d6275696c642d63616368652f312c31333a676f5f63616368655f7472696d2c33343a2f55736572732f6465762f4c6962726172792f4361636865732f676f2d6275696c642c303a2c31303a323030303030303030302c383a31363737373233302c343a313030332c333a6469722c313a302c31303a313739303030303030302c313a322c363a625f746573742c323a2d312c31313a756e757365645f646179732c313a372c31323a696e7374616c6c6572732f312c31313a64656c6574655f676c6f622c32303a2f55736572732f6465762f446f776e6c6f6164732c353a2a2e646d672c393a3630303030303030302c383a31363737373233302c343a313030322c333a6469722c313a302c31303a313739303030303030302c313a302c31323a696e7374616c6c6572732f322c31313a64656c6574655f676c6f622c32303a2f55736572732f6465762f446f776e6c6f6164732c353a2a2e706b672c393a3330303030303030302c383a31363737373233302c343a313030322c333a6469722c313a302c31303a313739303030303030302c313a302c",
+      "digest": "d571cfdcedca2e3d4806fafec93d7a9b8c3f97076b6c900d89c6c66191fbdbb3"
+    },
+    {
+      "name": "path with separators, newline and UTF-8",
+      "node_id": "6f1c2a7e-4b8d-4c3e-9a51-0d2b7e9f13a4",
+      "job_id": "b2e4d6f8-1a3c-4e5f-8a9b-0c1d2e3f4a5b",
+      "items": [
+        {
+          "id": "node-modules/1",
+          "action": "delete_tree",
+          "path": "/home/dev/a,b:c\n“ünï”/node_modules",
+          "bytes": 123456789,
+          "fp": {
+            "dev": 2049,
+            "ino": 18446744073709551615,
+            "kind": "dir",
+            "size": 0,
+            "mtime": -1
+          }
+        },
+        {
+          "id": "temp/1",
+          "action": "delete_contents",
+          "path": "C:\\Users\\dev\\AppData\\Local\\Temp",
+          "glob": "*",
+          "bytes": 1500000000,
+          "fp": {
+            "dev": 0,
+            "ino": 0,
+            "kind": "dir",
+            "size": 0,
+            "mtime": 1790000000
+          }
+        }
+      ],
+      "canonical_hex": "32353a746f7765727461696c2d636c65616e75702d706c616e2d76312c33363a36663163326137652d346238642d346333652d396135312d3064326237653966313361342c33363a62326534643666382d316133632d346535662d386139622d3063316432653366346135622c313a322c31343a6e6f64652d6d6f64756c65732f312c31313a64656c6574655f747265652c34303a2f686f6d652f6465762f612c623a630ae2809cc3bc6ec3afe2809d2f6e6f64655f6d6f64756c65732c303a2c393a3132333435363738392c343a323034392c32303a31383434363734343037333730393535313631352c333a6469722c313a302c323a2d312c313a302c363a74656d702f312c31353a64656c6574655f636f6e74656e74732c33313a433a5c55736572735c6465765c417070446174615c4c6f63616c5c54656d702c313a2a2c31303a313530303030303030302c313a302c313a302c333a6469722c313a302c31303a313739303030303030302c313a302c",
+      "digest": "ecc21d867ff8a9015c508be6eb7382cf5813257953dcdc74e1c5a2a74a1612c0"
+    }
+  ]
+}

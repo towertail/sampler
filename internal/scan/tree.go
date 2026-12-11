@@ -3,6 +3,7 @@ package scan
 import (
 	"sort"
 	"strings"
+	"time"
 
 	"github.com/towertail/sampler/pkg/schema"
 )
@@ -34,6 +35,10 @@ type Dir struct {
 	mtimeNs int64
 	ctimeNs int64
 	ino     uint64
+	// dev and mtime (Unix seconds) go into the fingerprint of a plan
+	// item. mtime stays set for a racy change.
+	dev   uint64
+	mtime int64
 
 	bytes  int64
 	files  int64
@@ -91,6 +96,13 @@ func newTree(root, goos string) *Tree {
 // setStamp keeps the lstat facts that an incremental scan compares.
 func (d *Dir) setStamp(st stat) {
 	d.mtimeNs, d.ctimeNs, d.ino = st.mtimeNs, st.ctimeNs, st.ino
+	d.dev, d.mtime = st.dev, st.mtimeNs/int64(time.Second)
+}
+
+// fingerprint returns the fingerprint of a folder item. A folder has
+// size 0. The bytes of the tree go in the item.
+func (t *Tree) fingerprint(d *Dir) schema.Fingerprint {
+	return schema.Fingerprint{Dev: d.dev, Ino: d.ino, Kind: schema.FingerprintDir, Mtime: d.mtime}
 }
 
 // sameStamp is true when st shows no change of the folder entries.

@@ -4,7 +4,9 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	"reflect"
 	"runtime"
+	"strconv"
 	"strings"
 	"testing"
 	"time"
@@ -343,6 +345,158 @@ func TestRuleTables(t *testing.T) {
 			ids[r.ID] = true
 			if r.Group != Safe && r.Group != Review {
 				t.Errorf("%s/%s: bad group %q", goos, r.ID, r.Group)
+			}
+			if !kinds[r.Kind] || !regens[r.Regen] {
+				t.Errorf("%s/%s: bad kind %q or regen %q", goos, r.ID, r.Kind, r.Regen)
+			}
+			if len(r.Actions) == 0 {
+				t.Errorf("%s/%s: no actions", goos, r.ID)
+			}
+			for _, a := range r.Actions {
+				if _, ok := schema.KnownActions[a]; !ok {
+					t.Errorf("%s/%s: unknown action %q", goos, r.ID, a)
+				}
+			}
+			if r.Tool != "" && (len(r.Actions) == 0 || r.Actions[0] != r.Tool || schema.KnownActions[r.Tool].Deletes) {
+				t.Errorf("%s/%s: tool %q must be a tool action and the first action", goos, r.ID, r.Tool)
+			}
+		}
+	}
+}
+
+var (
+	kinds = map[string]bool{
+		schema.KindBuildOutput: true, schema.KindCache: true, schema.KindPackages: true,
+		schema.KindImages: true, schema.KindModels: true, schema.KindSDK: true,
+		schema.KindArchive: true, schema.KindInstaller: true, schema.KindLogs: true,
+	}
+	regens = map[string]bool{schema.RegenYes: true, schema.RegenDownload: true, schema.RegenNo: true}
+)
+
+// recByID returns the rec with the id, or fails the test.
+func recByID(t *testing.T, recs []schema.ScanRec, id string) schema.ScanRec {
+	t.Helper()
+	for _, r := range recs {
+		if r.ID == id {
+			return r
+		}
+	}
+	t.Fatalf("no rec %s in %+v", id, recs)
+	return schema.ScanRec{}
+}
+
+func TestRecItems(t *testing.T) {
+	tree := fakeTree("darwin", "/Users/dev", []fakeFile{{"Library/Developer/Xcode/DerivedData/App-x/Build/a.o", 300 * mb, fresh}})
+	tree.Prune(DefaultMinBytes, DefaultMinFrac, DefaultMaxDepth)
+	rec := recByID(t, RulesFor("darwin").Apply(tree, "/Users/dev", goldenNow), "xcode-derived-data")
+	d := tree.find("/Users/dev/Library/Developer/Xcode/DerivedData")
+	want := schema.CleanupItem{
+		ID: "xcode-derived-data/1", Action: schema.ActionDeleteTree,
+		Path: "/Users/dev/Library/Developer/Xcode/DerivedData", Bytes: 300 * mb,
+		FP: schema.Fingerprint{Dev: fakeDev, Ino: d.ino, Kind: schema.FingerprintDir, Mtime: stale.Unix()},
+	}
+	if len(rec.Items) != 1 || !reflect.DeepEqual(rec.Items[0], want) || d.ino == 0 {
+		t.Errorf("items = %+v, want %+v", rec.Items, want)
+	}
+	if rec.Kind != schema.KindBuildOutput || rec.Regen != schema.RegenYes || !reflect.DeepEqual(rec.Actions, []string{schema.ActionDeleteTree}) {
+		t.Errorf("rec facts = %q %q %v", rec.Kind, rec.Regen, rec.Actions)
+	}
+}
+
+func TestRecItemsGlob(t *testing.T) {
+	tree := fakeTree("darwin", "/Users/dev", []fakeFile{{"Downloads/a.dmg", 200 * mb, stale}, {"Downloads/b.pdf", 50 * mb, stale}})
+	tree.Prune(DefaultMinBytes, DefaultMinFrac, DefaultMaxDepth)
+	rec := recByID(t, RulesFor("darwin").Apply(tree, "/Users/dev", goldenNow), "installers")
+	if len(rec.Items) != 1 {
+		t.Fatalf("items = %+v, want one", rec.Items)
+	}
+	it := rec.Items[0]
+	if it.Action != schema.ActionDeleteGlob || it.Glob != "*.dmg" || it.Path != "/Users/dev/Downloads" || it.Bytes != 200*mb || it.FP.Kind != schema.FingerprintDir {
+		t.Errorf("item = %+v", it)
+	}
+}
+
+func TestElevatedRecHasNoItems(t *testing.T) {
+	tree := fakeTree("linux", "/", []fakeFile{{"var/cache/apt/archives/x.deb", 80 * mb, fresh}})
+	tree.Prune(DefaultMinBytes, DefaultMinFrac, DefaultMaxDepth)
+	rec := recByID(t, RulesFor("linux").Apply(tree, "/home/dev", goldenNow), "apt-archives")
+	if len(rec.Items) != 0 || len(rec.Cmd.Sh) == 0 || !rec.Elevated {
+		t.Errorf("rec = %+v, want elevated with commands and no items", rec)
+	}
+	if rec.Kind == "" || len(rec.Actions) == 0 {
+		t.Errorf("rec = %+v, want the rule facts", rec)
+	}
+}
+
+func TestToolRuleSkipsNeverList(t *testing.T) {
+	files := []fakeFile{{"Library/Containers/com.docker.docker/Data/vms/0/data/Docker.raw", 2 * gb, fresh}}
+	tree := fakeTree("darwin", "/Users/dev", files)
+	tree.Prune(DefaultMinBytes, DefaultMinFrac, DefaultMaxDepth)
+	rs := RulesFor("darwin")
+	rs.Rules = append(rs.Rules, Rule{ID: "docker-delete", Group: Safe, Kind: schema.KindImages, Regen: schema.RegenDownload, Actions: actTree, Match: wholeDir("~/Library/Containers/com.docker.docker/Data/vms")})
+	recs := rs.Apply(tree, "/Users/dev", goldenNow)
+	if len(recs) != 1 {
+		t.Fatalf("recs = %+v, want only docker-images", recs)
+	}
+	rec := recs[0]
+	want := schema.CleanupItem{
+		ID: "docker-images/1", Action: schema.ActionDockerPruneImages,
+		Path: "/Users/dev/Library/Containers/com.docker.docker/Data/vms/0/data", Bytes: 2 * gb,
+		Params: map[string]int64{schema.ParamUntilHours: 168},
+	}
+	if rec.ID != "docker-images" || len(rec.Items) != 1 || !reflect.DeepEqual(rec.Items[0], want) {
+		t.Errorf("rec = %+v, want item %+v", rec, want)
+	}
+	if want := []string{"docker image prune -a -f --filter until=168h"}; !reflect.DeepEqual(rec.Cmd.Sh, want) {
+		t.Errorf("cmd = %v, want %v", rec.Cmd.Sh, want)
+	}
+	// The root check stays: a tool folder outside the root gives no rec.
+	tree = fakeTree("darwin", "/Users/dev/Projects", []fakeFile{{"a/b", 2 * gb, fresh}})
+	tree.Prune(DefaultMinBytes, DefaultMinFrac, DefaultMaxDepth)
+	rs = RuleSet{OS: "darwin", Rules: []Rule{{ID: "t", Group: Safe, Tool: schema.ActionDockerPruneImages, Match: func(*Match) []Hit {
+		return []Hit{{Targets: []Target{{Path: "/Users/dev/Library/x", Bytes: gb}}, Bytes: gb}}
+	}}}}
+	if recs := rs.Apply(tree, "/Users/dev", goldenNow); len(recs) != 0 {
+		t.Errorf("recs = %+v, want none outside the root", recs)
+	}
+}
+
+// TestGoldenRecItems checks the items of each golden rec: the action is
+// the first action of the rec, the path is absolute, and the bytes add
+// up to the rec bytes.
+func TestGoldenRecItems(t *testing.T) {
+	for _, g := range goldens {
+		tree := fakeTree(g.os, g.root, g.files, g.dirs...)
+		tree.Prune(DefaultMinBytes, DefaultMinFrac, DefaultMaxDepth)
+		for _, rec := range RulesFor(g.os).Apply(tree, g.home, goldenNow) {
+			if rec.Elevated {
+				if len(rec.Items) != 0 {
+					t.Errorf("%s/%s: elevated rec with items", g.os, rec.ID)
+				}
+				continue
+			}
+			if len(rec.Items) == 0 {
+				t.Errorf("%s/%s: no items", g.os, rec.ID)
+			}
+			var sum int64
+			for i, it := range rec.Items {
+				sum += it.Bytes
+				spec := schema.KnownActions[it.Action]
+				if it.ID != rec.ID+"/"+strconv.Itoa(i+1) || it.Action != rec.Actions[0] {
+					t.Errorf("%s/%s: item %+v", g.os, rec.ID, it)
+				}
+				if _, ok := tree.rel(g.root, it.Path); !ok {
+					t.Errorf("%s/%s: path %q is not below the root", g.os, rec.ID, it.Path)
+				}
+				if spec.NeedsPath && (it.FP.Kind != schema.FingerprintDir || (g.os != "windows" && it.FP.Ino == 0)) {
+					t.Errorf("%s/%s: fingerprint %+v", g.os, rec.ID, it.FP)
+				}
+				if (it.Glob != "") != (it.Action == schema.ActionDeleteGlob) {
+					t.Errorf("%s/%s: glob %q with action %s", g.os, rec.ID, it.Glob, it.Action)
+				}
+			}
+			if sum != rec.Bytes {
+				t.Errorf("%s/%s: items have %d bytes, rec has %d", g.os, rec.ID, sum, rec.Bytes)
 			}
 		}
 	}

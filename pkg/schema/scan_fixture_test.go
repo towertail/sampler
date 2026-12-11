@@ -62,6 +62,7 @@ func TestScanFixtures(t *testing.T) {
 			}
 			if res, ok := v.(*schema.ScanResult); ok {
 				checkScanMode(t, name, res)
+				checkRecsRoundTrip(t, name, m, res)
 			}
 			last = l.T
 		}
@@ -96,5 +97,28 @@ func checkScanMode(t *testing.T, name string, res *schema.ScanResult) {
 		t.Errorf("%s: fallback %q with mode %q", name, inc.Fallback, res.Mode)
 	case res.Mode != "" && res.Mode != schema.ScanModeFull && res.Mode != schema.ScanModeIncremental:
 		t.Errorf("%s: mode %q", name, res.Mode)
+	}
+}
+
+// checkRecsRoundTrip checks that the recs, with their items, encode to
+// the same JSON as the fixture has.
+func checkRecsRoundTrip(t *testing.T, name string, raw any, res *schema.ScanResult) {
+	t.Helper()
+	enc, err := json.Marshal(res.Recs)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var got any
+	_ = json.Unmarshal(enc, &got)
+	want := raw.(map[string]any)["recs"]
+	if !reflect.DeepEqual(got, want) {
+		t.Errorf("%s: recs do not round-trip", name)
+	}
+	for _, r := range res.Recs {
+		for _, it := range r.Items {
+			if _, ok := schema.KnownActions[it.Action]; !ok {
+				t.Errorf("%s/%s: unknown action %q", name, it.ID, it.Action)
+			}
+		}
 	}
 }
