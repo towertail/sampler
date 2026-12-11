@@ -72,7 +72,7 @@ The workflow publishes a GitHub Release with these assets:
 - `manifest.json` (`version`, `sha` and the SHA-256 of each binary, after signing).
 - `sample-v1.json` (the wire contract fixture).
 - `agent-detail-v1.json` (the fixture of the `agents` subcommand).
-- `scan-linux.ndjson`, `scan-darwin.ndjson`, `scan-windows.ndjson` (the scan contract fixtures).
+- `scan-linux.ndjson`, `scan-darwin.ndjson`, `scan-windows.ndjson`, `scan-incremental.ndjson`, `scan-incremental-fallback.ndjson` (the scan contract fixtures).
 
 A tag with a suffix (for example `v1.2.3-rc.1`) makes a pre-release.
 
@@ -107,7 +107,7 @@ Contract rule: [`testdata/sample-v1.json`](testdata/sample-v1.json) is the wire 
 
 The `testdata/agent-detail-v1.json` fixture is the contract of the `agents` subcommand and of the `agent_detail` result.
 
-The `testdata/scan-<os>.ndjson` fixtures are the contract of the `scan` subcommand. Make them again with `go test ./internal/scan -run TestGoldenFixtures -update`.
+The `testdata/scan-<os>.ndjson` fixtures are the contract of the `scan` subcommand. Make them again with `go test ./internal/scan -run TestGoldenFixtures -update`. The `testdata/scan-incremental*.ndjson` fixtures show the `mode` and `incremental` keys. They are written by hand.
 
 ## License
 

@@ -312,6 +312,7 @@ func runForeground(ctx context.Context, c *cli.Command, h daemon.Home, b bootMan
 		Interval:      cfg.Interval,
 		AllowControl:  cfg.AllowControl,
 		AllowDiskScan: cfg.AllowDiskScan,
+		ScanIndexDir:  h.ScanIndexDir(),
 		Insecure:      cfg.Insecure,
 		Recorder:      state,
 		UserAgent:     userAgent(),

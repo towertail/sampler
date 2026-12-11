@@ -142,6 +142,7 @@ func newCLI(stdout, stderr io.Writer) *cli.Command {
 						Buffer:        c.Int("buffer"),
 						AllowControl:  c.Bool("allow-control"),
 						AllowDiskScan: c.Bool("allow-disk-scan"),
+						ScanIndexDir:  daemon.NewHome("").ScanIndexDir(),
 						Heartbeat:     c.Duration("heartbeat"),
 						Insecure:      c.Bool("insecure"),
 						UserAgent:     userAgent(),
@@ -212,6 +213,9 @@ func newCLI(stdout, stderr io.Writer) *cli.Command {
 					&cli.StringFlag{Name: "min-bytes", Value: "50MB", Usage: "smallest node in the result, with KB/MB/GB or KiB/MiB/GiB"},
 					&cli.FloatFlag{Name: "min-frac", Value: scan.DefaultMinFrac, Usage: "smallest node in the result, as a fraction of the root"},
 					&cli.DurationFlag{Name: "progress-interval", Value: time.Second, Usage: "time between progress lines"},
+					&cli.StringFlag{Name: "mode", Value: schema.ScanModeFull, Usage: "full or incremental (incremental turns on --index)"},
+					&cli.BoolFlag{Name: "index", Usage: "read and write the size index of the root"},
+					&cli.StringFlag{Name: "index-dir", Hidden: true, Usage: "folder of the size index (default: ~/.towertail/scan-index)"},
 				},
 				Action: func(ctx context.Context, c *cli.Command) error {
 					return runScan(ctx, c, stdout)
@@ -408,6 +412,16 @@ func runScan(ctx context.Context, c *cli.Command, stdout io.Writer) error {
 	if f := c.Float("min-frac"); f < 0 || f >= 1 {
 		return fail(2, fmt.Errorf("--min-frac must be in [0, 1)"))
 	}
+	mode := c.String("mode")
+	if mode != schema.ScanModeFull && mode != schema.ScanModeIncremental {
+		return fail(2, fmt.Errorf("--mode must be full or incremental"))
+	}
+	indexDir := ""
+	if c.Bool("index") || mode == schema.ScanModeIncremental {
+		if indexDir = c.String("index-dir"); indexDir == "" {
+			indexDir = daemon.NewHome("").ScanIndexDir()
+		}
+	}
 
 	ctx, cancel := context.WithCancel(ctx)
 	defer cancel()
@@ -436,6 +450,8 @@ func runScan(ctx context.Context, c *cli.Command, stdout io.Writer) error {
 		MinBytes:         minBytes,
 		MinFrac:          c.Float("min-frac"),
 		ProgressInterval: c.Duration("progress-interval"),
+		Mode:             mode,
+		IndexDir:         indexDir,
 	})
 	res, err := s.Run(ctx, func(p schema.ScanProgress) { write(p) })
 	switch {

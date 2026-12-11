@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"io/fs"
 	"os"
 	"path/filepath"
 	"runtime"
@@ -224,6 +225,141 @@ func TestWalkerProgress(t *testing.T) {
 	}
 }
 
+// ageDirs sets the mtime of each folder below root to one hour ago, so
+// that no folder change is racy.
+func ageDirs(t testing.TB, root string) {
+	t.Helper()
+	old := time.Now().Add(-time.Hour)
+	err := filepath.WalkDir(root, func(p string, e fs.DirEntry, err error) error {
+		if err != nil || !e.IsDir() {
+			return err
+		}
+		return os.Chtimes(p, old, old)
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+}
+
+// updateFixture writes a small tree, ages it and walks it.
+func updateFixture(t *testing.T) (string, Options, *Tree) {
+	t.Helper()
+	root := tempRoot(t)
+	writeFile(t, filepath.Join(root, "a", "big.bin"), 2<<20)
+	writeFile(t, filepath.Join(root, "a", "b", "small"), 1000)
+	writeFile(t, filepath.Join(root, "a", "b", "c", "x.log"), 5000)
+	writeFile(t, filepath.Join(root, "d", "y"), 3000)
+	ageDirs(t, root)
+	opts := Options{Root: root, KeepFileBytes: 1 << 20, Globs: []string{"*.log", "*.bin"}}
+	base, err := NewWalker(opts).Run(context.Background(), nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	return root, opts, base
+}
+
+// checkUpdate runs Walker.Update on base and checks that the tree is equal
+// to the tree of a new full walk.
+func checkUpdate(t *testing.T, opts Options, base *Tree) (*Tree, UpdateStats) {
+	t.Helper()
+	got, stats, err := NewWalker(opts).Update(context.Background(), base, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	full, err := NewWalker(opts).Run(context.Background(), nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if g, w := dump(got), dump(full); g != w {
+		t.Errorf("update:\n%s\nfull walk:\n%s", g, w)
+	}
+	if got.Files != full.Files || got.Dirs != full.Dirs {
+		t.Errorf("files/dirs = %d/%d, want %d/%d", got.Files, got.Dirs, full.Files, full.Dirs)
+	}
+	return got, stats
+}
+
+func TestWalkerUpdateUnchanged(t *testing.T) {
+	_, opts, base := updateFixture(t)
+	want := dump(base)
+	got, stats := checkUpdate(t, opts, base)
+	if stats.DirsRead != 0 || stats.DirsChecked != 5 || stats.FilesChecked != 1 {
+		t.Errorf("stats = %+v, want 0 read, 5 checked, 1 file", stats)
+	}
+	if dump(got) != want {
+		t.Error("the tree differs from the base")
+	}
+}
+
+func TestWalkerUpdateNewFolder(t *testing.T) {
+	root, opts, base := updateFixture(t)
+	writeFile(t, filepath.Join(root, "d", "new", "f1"), 4000)
+	writeFile(t, filepath.Join(root, "d", "new", "f2.log"), 2<<20)
+	got, stats := checkUpdate(t, opts, base)
+	if stats.DirsRead != 2 {
+		t.Errorf("dirs read = %d, want 2", stats.DirsRead)
+	}
+	if got.find(filepath.Join(root, "d", "new")) == nil {
+		t.Error("no new folder in the tree")
+	}
+}
+
+func TestWalkerUpdateRemoved(t *testing.T) {
+	root, opts, base := updateFixture(t)
+	base.rollup()
+	before := base.find(filepath.Join(root, "a")).bytes
+	if err := os.RemoveAll(filepath.Join(root, "a", "b")); err != nil {
+		t.Fatal(err)
+	}
+	got, stats := checkUpdate(t, opts, base)
+	got.rollup()
+	if got.find(filepath.Join(root, "a", "b")) != nil {
+		t.Error("the removed folder is in the tree")
+	}
+	if after := got.find(filepath.Join(root, "a")).bytes; after >= before {
+		t.Errorf("bytes of a = %d, want less than %d", after, before)
+	}
+	if stats.DirsRead != 1 {
+		t.Errorf("dirs read = %d, want 1", stats.DirsRead)
+	}
+}
+
+func TestWalkerUpdateGrowInPlace(t *testing.T) {
+	root, opts, base := updateFixture(t)
+	p := filepath.Join(root, "a", "big.bin")
+	f, err := os.OpenFile(p, os.O_APPEND|os.O_WRONLY, 0)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := f.Write(make([]byte, 5<<20)); err != nil {
+		t.Fatal(err)
+	}
+	f.Close()
+	got, stats := checkUpdate(t, opts, base)
+	if stats.DirsRead != 0 || stats.FilesChecked != 1 {
+		t.Errorf("stats = %+v, want 0 read and 1 file", stats)
+	}
+	a := got.find(filepath.Join(root, "a"))
+	if len(a.big) != 1 || a.big[0].bytes != alloc(t, p) || a.globs["*.bin"] != alloc(t, p) {
+		t.Errorf("big = %v, globs = %v, want %d bytes", a.big, a.globs, alloc(t, p))
+	}
+}
+
+func TestWalkerUpdateRacy(t *testing.T) {
+	root := tempRoot(t)
+	writeFile(t, filepath.Join(root, "a", "f"), 100)
+	opts := Options{Root: root}
+	base, err := NewWalker(opts).Run(context.Background(), nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	// The folders changed just now: an update reads them again.
+	_, stats := checkUpdate(t, opts, base)
+	if stats.DirsRead != 2 {
+		t.Errorf("dirs read = %d, want 2", stats.DirsRead)
+	}
+}
+
 func BenchmarkWalk200k(b *testing.B) {
 	root := makeTree(b, 200_000)
 	b.ResetTimer()
@@ -237,4 +373,34 @@ func BenchmarkWalk200k(b *testing.B) {
 		}
 		tree.Prune(DefaultMinBytes, DefaultMinFrac, DefaultMaxDepth)
 	}
+}
+
+// BenchmarkWalkerUpdate compares a full walk and an update with no
+// change of a tree of 200 000 files.
+func BenchmarkWalkerUpdate(b *testing.B) {
+	root := makeTree(b, 200_000)
+	ageDirs(b, root)
+	opts := Options{Root: root, KeepFileBytes: 1 << 20}
+	base, err := NewWalker(opts).Run(context.Background(), nil)
+	if err != nil {
+		b.Fatal(err)
+	}
+	b.Run("Run", func(b *testing.B) {
+		for range b.N {
+			if _, err := NewWalker(opts).Run(context.Background(), nil); err != nil {
+				b.Fatal(err)
+			}
+		}
+	})
+	b.Run("Update", func(b *testing.B) {
+		for range b.N {
+			t, stats, err := NewWalker(opts).Update(context.Background(), base, nil)
+			if err != nil {
+				b.Fatal(err)
+			}
+			if t.Files != 200_000 || stats.DirsRead != 0 {
+				b.Fatalf("files = %d, stats = %+v", t.Files, stats)
+			}
+		}
+	})
 }

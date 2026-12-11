@@ -3,6 +3,8 @@ package scan
 import (
 	"context"
 	"fmt"
+	"io/fs"
+	"os"
 	"path/filepath"
 	"runtime"
 	"strings"
@@ -73,7 +75,7 @@ func TestResultLimits(t *testing.T) {
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			s := &Scanner{cfg: Config{MaxDepth: 4, MinBytes: tc.minBytes, MinFrac: tc.minFrac}, os: "linux", home: "/home/dev", now: time.Now}
-			res := s.result(fakeTree("linux", "/data", files), goldenNow, nil, nil)
+			res := s.result(fakeTree("linux", "/data", files), goldenNow, nil, nil, nil)
 			if l := res.Limits; l == nil || l.MaxDepth != 4 || l.MinBytes != tc.want {
 				t.Errorf("limits = %+v, want depth 4 and %d bytes", l, tc.want)
 			}
@@ -91,7 +93,7 @@ func TestSubtreeScan(t *testing.T) {
 		}
 	}
 	full := &Scanner{cfg: Config{MaxDepth: DefaultMaxDepth, MinBytes: DefaultMinBytes, MinFrac: DefaultMinFrac}, os: "darwin", home: "/Users/dev", now: time.Now}
-	fres := full.result(fakeTree("darwin", "/Users/dev", files), goldenNow, nil, nil)
+	fres := full.result(fakeTree("darwin", "/Users/dev", files), goldenNow, nil, nil, nil)
 
 	// Library/Developer/Xcode is at depth 3. In the pruned tree it is
 	// the chain node Developer/Xcode.
@@ -103,7 +105,7 @@ func TestSubtreeScan(t *testing.T) {
 		}
 	}
 	part := &Scanner{cfg: Config{MaxDepth: fres.Limits.MaxDepth - 3, MinBytes: fres.Limits.MinBytes, MinFrac: 0}, os: "darwin", home: "/Users/dev", now: time.Now}
-	pres := part.result(fakeTree("darwin", "/Users/dev/"+sub, subFiles), goldenNow, nil, nil)
+	pres := part.result(fakeTree("darwin", "/Users/dev/"+sub, subFiles), goldenNow, nil, nil, nil)
 
 	var want *schema.ScanNode
 	for i, n := range fres.Tree.C {
@@ -147,8 +149,108 @@ func TestSubtreeScan(t *testing.T) {
 func TestRulesBelowHome(t *testing.T) {
 	files := []fakeFile{{"Developer/Xcode/DerivedData/App-x/Build/o", 3 * gb, fresh}}
 	s := &Scanner{cfg: Config{MaxDepth: DefaultMaxDepth, MinBytes: DefaultMinBytes, MinFrac: DefaultMinFrac}, os: "darwin", home: "/Users/dev", now: time.Now}
-	res := s.result(fakeTree("darwin", "/Users/dev/Library", files), goldenNow, nil, nil)
+	res := s.result(fakeTree("darwin", "/Users/dev/Library", files), goldenNow, nil, nil, nil)
 	if len(res.Recs) != 1 || res.Recs[0].ID != "xcode-derived-data" || res.Recs[0].Path != "~/Library/Developer/Xcode/DerivedData" {
 		t.Errorf("recs = %+v, want xcode-derived-data", res.Recs)
+	}
+}
+
+func TestScannerIncrementalFallback(t *testing.T) {
+	root := tempRoot(t)
+	writeFile(t, filepath.Join(root, "a", "f"), 5000)
+	used := int64(50 << 30)
+	s := NewScanner(Config{Root: root, Mode: schema.ScanModeIncremental, IndexDir: filepath.Join(tempRoot(t), "idx")})
+	s.fs = func(string) (*schema.ScanFS, error) {
+		return &schema.ScanFS{Mount: root, Total: 100 << 30, Used: used}, nil
+	}
+	run := func(wantMode, wantFallback string) schema.ScanResult {
+		t.Helper()
+		res, err := s.Run(context.Background(), nil)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if res.Mode != wantMode || res.Incremental == nil || res.Incremental.Fallback != wantFallback {
+			t.Fatalf("mode = %q, incremental = %+v, want %q and fallback %q", res.Mode, res.Incremental, wantMode, wantFallback)
+		}
+		if res.Incremental.Source != schema.ScanSourceMtime {
+			t.Errorf("source = %q", res.Incremental.Source)
+		}
+		if res.Files != 1 {
+			t.Errorf("files = %d, want 1", res.Files)
+		}
+		return res
+	}
+
+	if res := run(schema.ScanModeFull, schema.ScanFallbackNoIndex); res.Incremental.BaseTS != "" {
+		t.Errorf("base_ts = %q, want empty", res.Incremental.BaseTS)
+	}
+	if res := run(schema.ScanModeIncremental, ""); res.Incremental.BaseTS == "" || res.Incremental.DirsChecked == 0 {
+		t.Errorf("incremental = %+v", res.Incremental)
+	}
+
+	now := s.now
+	s.now = func() time.Time { return now().Add(8 * 24 * time.Hour) }
+	run(schema.ScanModeFull, schema.ScanFallbackIndexOld)
+	s.now = now
+
+	used += 10 << 30
+	run(schema.ScanModeFull, schema.ScanFallbackDrift)
+	run(schema.ScanModeIncremental, "")
+
+	store := NewIndexStore(s.cfg.IndexDir)
+	tree, meta, err := store.Load(root)
+	if err != nil {
+		t.Fatal(err)
+	}
+	meta.Dev++
+	if err := store.Save(tree, meta); err != nil {
+		t.Fatal(err)
+	}
+	run(schema.ScanModeFull, schema.ScanFallbackRootChanged)
+
+	if err := os.WriteFile(store.path(root), []byte("bad"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	run(schema.ScanModeFull, schema.ScanFallbackIndexBad)
+
+	// A full scan with the index writes it too.
+	s.cfg.Mode = schema.ScanModeFull
+	if res, err := s.Run(context.Background(), nil); err != nil || res.Mode != schema.ScanModeFull || res.Incremental != nil {
+		t.Errorf("full scan: mode %q, incremental %+v, %v", res.Mode, res.Incremental, err)
+	}
+	if _, _, err := store.Load(root); err != nil {
+		t.Errorf("index after a full scan: %v", err)
+	}
+}
+
+func TestScannerNoIndexWithoutFlag(t *testing.T) {
+	if runtime.GOOS == "windows" {
+		t.Skip("sets HOME")
+	}
+	home := tempRoot(t)
+	t.Setenv("HOME", home)
+	root := tempRoot(t)
+	writeFile(t, filepath.Join(root, "f"), 100)
+	res, err := NewScanner(Config{Root: root, Mode: schema.ScanModeIncremental}).Run(context.Background(), nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if res.Mode != "" || res.Incremental != nil {
+		t.Errorf("mode = %q, incremental = %+v, want none", res.Mode, res.Incremental)
+	}
+	for _, dir := range []string{home, root} {
+		var files []string
+		filepath.WalkDir(dir, func(p string, e fs.DirEntry, err error) error {
+			if err == nil && !e.IsDir() {
+				files = append(files, p)
+			}
+			return nil
+		})
+		if dir == root && len(files) == 1 {
+			continue
+		}
+		if len(files) != 0 {
+			t.Errorf("files in %s: %v", dir, files)
+		}
 	}
 }

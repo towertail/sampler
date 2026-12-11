@@ -277,6 +277,22 @@ func TestScanJobMinFrac(t *testing.T) {
 	s.check(t)
 }
 
+func TestScanJobIncremental(t *testing.T) {
+	msg := `{"id":"m-j1","kind":"disk_scan","payload":{"job_id":"j1","root":"/x","mode":"incremental","index":true}}`
+	s, srv := newScanServer(t, msg)
+	f := &fakeScan{progress: 0, every: time.Millisecond}
+	p, _ := newScanPusher(t, srv.URL, true, f)
+	p.scans.indexDir = "/home/dev/.towertail/scan-index"
+	p.pollControl(context.Background())
+	p.scans.Wait()
+
+	want := "scan --progress-interval 2s --root /x --mode incremental --index --index-dir /home/dev/.towertail/scan-index"
+	if got := strings.Join(f.args[0], " "); got != want {
+		t.Errorf("args = %q, want %q", got, want)
+	}
+	s.check(t)
+}
+
 func TestScanCancel(t *testing.T) {
 	s, srv := newScanServer(t, diskScanMsg("j1"))
 	f := &fakeScan{progress: -1, every: time.Millisecond}

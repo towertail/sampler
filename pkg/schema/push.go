@@ -96,6 +96,11 @@ type DiskScanPayload struct {
 	MinBytes int64  `json:"min_bytes,omitempty"`
 	// MinFrac is nil for the scan default. A refresh sends 0.
 	MinFrac *float64 `json:"min_frac,omitempty"`
+	// Mode is ScanModeFull or ScanModeIncremental. Empty is full.
+	// Incremental needs the index.
+	Mode string `json:"mode,omitempty"`
+	// Index tells the sampler to read and write its size index.
+	Index bool `json:"index,omitempty"`
 }
 
 // DiskScanProgressResponse is the reply to a progress post. Cancel

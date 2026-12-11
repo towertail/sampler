@@ -12,6 +12,25 @@ const (
 	ScanLineCancelled = "cancelled"
 )
 
+// Modes of a scan. A scan without the size index has no mode.
+const (
+	ScanModeFull        = "full"
+	ScanModeIncremental = "incremental"
+)
+
+// Sources of the changes that an incremental scan reads. "mtime"
+// compares the lstat of each folder with the index.
+const ScanSourceMtime = "mtime"
+
+// Reasons for a full walk in place of an incremental scan.
+const (
+	ScanFallbackNoIndex     = "no_index"
+	ScanFallbackIndexOld    = "index_old"
+	ScanFallbackIndexBad    = "index_bad"
+	ScanFallbackRootChanged = "root_changed"
+	ScanFallbackDrift       = "drift"
+)
+
 // Groups of a recommendation.
 const (
 	ScanGroupSafe   = "safe"
@@ -86,6 +105,31 @@ type ScanResult struct {
 	// Limits are the prune limits of this result. A refresh of a
 	// folder uses them to prune the same way.
 	Limits *ScanLimits `json:"limits,omitempty"`
+	// Mode is the mode that ran: ScanModeFull or ScanModeIncremental.
+	// It is empty for a scan without the size index.
+	Mode string `json:"mode,omitempty"`
+	// Incremental is set when the request was incremental, also when
+	// the scan did a full walk. Then Mode is full and Fallback gives
+	// the reason.
+	Incremental *ScanIncremental `json:"incremental,omitempty"`
+}
+
+// ScanIncremental holds the facts of an incremental scan.
+type ScanIncremental struct {
+	// BaseTS is the time of the walk that made the index. It is empty
+	// when there was no usable index.
+	BaseTS string `json:"base_ts"`
+	Source string `json:"source"`
+	// DirsChecked is the number of folders that the scan compared with
+	// the index. DirsRead is the number of folders that it read again.
+	// FilesChecked is the number of large files that it read the size
+	// of again. On a drift fallback they count the discarded pass.
+	DirsChecked  int64 `json:"dirs_checked"`
+	DirsRead     int64 `json:"dirs_read"`
+	FilesChecked int64 `json:"files_checked"`
+	// Fallback is the reason for a full walk. It is empty when the
+	// incremental scan ran.
+	Fallback string `json:"fallback,omitempty"`
 }
 
 // ScanLimits are the prune limits of a ScanResult.

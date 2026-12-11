@@ -20,6 +20,11 @@ import (
 // maxNoAccessPaths is the limit of no_access.dirs in the result.
 const maxNoAccessPaths = 50
 
+// racyWindow is the time before a walk in which a folder change is
+// "racy": a second change can keep the same mtime, because some
+// filesystems keep coarse times.
+const racyWindow = 2 * time.Second
+
 // Options configure a walk.
 type Options struct {
 	Root string
@@ -48,7 +53,7 @@ type Walker struct {
 	tree *Tree
 
 	mu       sync.Mutex
-	queue    []*Dir
+	queue    []task
 	pending  int
 	wake     *sync.Cond
 	links    map[[2]uint64]struct{}
@@ -60,6 +65,25 @@ type Walker struct {
 	bytes    atomic.Int64
 	noAccess atomic.Int64
 	tops     []atomic.Int64
+	racyNs   int64
+
+	dirsChecked  atomic.Int64
+	dirsRead     atomic.Int64
+	filesChecked atomic.Int64
+}
+
+// task is one folder in the queue. When check is true, the folder comes
+// from an earlier tree, and the walk reads it again only on a change.
+type task struct {
+	d     *Dir
+	check bool
+}
+
+// UpdateStats count the work of Walker.Update.
+type UpdateStats struct {
+	DirsChecked  int64
+	DirsRead     int64
+	FilesChecked int64
 }
 
 // NewWalker returns a Walker for opts.
@@ -93,7 +117,28 @@ func NewWalker(opts Options) *Walker {
 
 // Run walks the tree. It returns ctx.Err() when ctx ends first.
 func (w *Walker) Run(ctx context.Context, progress func(schema.ScanProgress)) (*Tree, error) {
+	return w.walk(ctx, task{d: w.tree.Root}, progress)
+}
+
+// Update walks the tree again from base, an earlier tree of the same
+// root. It reads a folder only when its lstat changed, and it reads new
+// folders in full. It changes base and returns it. A file that grows in
+// place does not change its folder, so Update reads the size of each
+// large file again. It does not see a small file that grows in place.
+func (w *Walker) Update(ctx context.Context, base *Tree, progress func(schema.ScanProgress)) (*Tree, UpdateStats, error) {
+	if base.RootPath != w.opts.Root || base.OS != w.opts.OS {
+		return nil, UpdateStats{}, errors.New("base tree of another root: " + base.RootPath)
+	}
+	base.NoAccess, base.NoAccessCount = nil, 0
+	w.tree = base
+	t, err := w.walk(ctx, task{d: base.Root, check: true}, progress)
+	stats := UpdateStats{DirsChecked: w.dirsChecked.Load(), DirsRead: w.dirsRead.Load(), FilesChecked: w.filesChecked.Load()}
+	return t, stats, err
+}
+
+func (w *Walker) walk(ctx context.Context, first task, progress func(schema.ScanProgress)) (*Tree, error) {
 	start := time.Now()
+	w.racyNs = start.Add(-racyWindow).UnixNano()
 	st, err := lstat(w.opts.Root)
 	if err != nil {
 		return nil, err
@@ -103,8 +148,11 @@ func (w *Walker) Run(ctx context.Context, progress func(schema.ScanProgress)) (*
 	}
 	w.devices[st.dev] = true
 
-	root := w.tree.Root
-	w.read(ctx, root, w.opts.Root)
+	root := first.d
+	if !first.check {
+		w.stamp(root, st)
+	}
+	kids := w.visit(ctx, first, w.opts.Root, nil)
 	if root.noAccess {
 		return nil, errors.New("no access to " + w.opts.Root)
 	}
@@ -112,7 +160,7 @@ func (w *Walker) Run(ctx context.Context, progress func(schema.ScanProgress)) (*
 	for i, k := range root.kids {
 		k.top = i
 	}
-	w.queue = append(w.queue, root.kids...)
+	w.queue = append(w.queue, kids...)
 
 	ctx, cancel := context.WithCancel(ctx)
 	defer cancel()
@@ -167,6 +215,7 @@ func (w *Walker) Run(ctx context.Context, progress func(schema.ScanProgress)) (*
 // work takes folders from the queue until the queue is empty and no
 // worker reads a folder.
 func (w *Walker) work(ctx context.Context) {
+	var kids []task
 	for {
 		w.mu.Lock()
 		for len(w.queue) == 0 && w.pending > 0 && ctx.Err() == nil {
@@ -177,18 +226,107 @@ func (w *Walker) work(ctx context.Context) {
 			w.mu.Unlock()
 			return
 		}
-		d := w.queue[len(w.queue)-1]
+		tk := w.queue[len(w.queue)-1]
 		w.queue = w.queue[:len(w.queue)-1]
 		w.pending++
 		w.mu.Unlock()
 
-		w.read(ctx, d, w.tree.Path(d))
+		kids = w.visit(ctx, tk, w.tree.Path(tk.d), kids[:0])
 
 		w.mu.Lock()
 		w.pending--
-		w.queue = append(w.queue, d.kids...)
+		w.queue = append(w.queue, kids...)
 		w.wake.Broadcast()
 		w.mu.Unlock()
+	}
+}
+
+// visit reads or checks one folder. It appends the subfolders to queue
+// to out.
+func (w *Walker) visit(ctx context.Context, tk task, dirPath string, out []task) []task {
+	d := tk.d
+	if !tk.check {
+		w.read(ctx, d, dirPath)
+		for _, k := range d.kids {
+			out = append(out, task{d: k})
+		}
+		return out
+	}
+	w.dirsChecked.Add(1)
+	st, err := lstat(dirPath)
+	if err == nil && st.dir && d.sameStamp(st) {
+		w.keep(d, dirPath)
+		for _, k := range d.kids {
+			if d.parent != nil {
+				k.top = d.top
+			}
+			out = append(out, task{d: k, check: true})
+		}
+		return out
+	}
+	old := make(map[string]*Dir, len(d.kids))
+	for _, k := range d.kids {
+		old[k.name] = k
+	}
+	d.clear()
+	if err == nil {
+		w.stamp(d, st)
+	}
+	w.read(ctx, d, dirPath)
+	for i, k := range d.kids {
+		if o := old[k.name]; o != nil {
+			o.top = k.top
+			d.kids[i] = o
+			out = append(out, task{d: o, check: true})
+		} else {
+			out = append(out, task{d: k})
+		}
+	}
+	return out
+}
+
+// stamp keeps the lstat of d. It keeps no mtime for a racy change, so
+// that the next update reads the folder again.
+func (w *Walker) stamp(d *Dir, st stat) {
+	d.setStamp(st)
+	if st.mtimeNs >= w.racyNs {
+		d.mtimeNs = 0
+	}
+}
+
+// keep counts a folder with no change from the earlier tree. It reads
+// the size of each large file again.
+func (w *Walker) keep(d *Dir, dirPath string) {
+	w.dirs.Add(1)
+	w.current.Store(dirPath)
+	if d.noAccess {
+		w.addNoAccess(dirPath)
+	}
+	big := d.big[:0]
+	for _, f := range d.big {
+		w.filesChecked.Add(1)
+		st, err := lstat(w.tree.join(dirPath, f.name))
+		if err != nil || !st.regular {
+			d.own -= f.bytes
+			d.ownFiles--
+			w.addGlobs(d, f.name, -f.bytes)
+			continue
+		}
+		if delta := st.alloc - f.bytes; delta != 0 {
+			d.own += delta
+			w.addGlobs(d, f.name, delta)
+			f.bytes = st.alloc
+		}
+		d.newest = max(d.newest, st.mtimeNs/int64(time.Second))
+		if f.bytes >= w.opts.KeepFileBytes {
+			big = append(big, f)
+		}
+	}
+	d.big = big
+	w.files.Add(d.ownFiles)
+	w.bytes.Add(d.own)
+	if d.top >= 0 {
+		w.tops[d.top].Add(d.own)
 	}
 }
 
@@ -196,6 +334,7 @@ func (w *Walker) work(ctx context.Context) {
 // queues them.
 func (w *Walker) read(ctx context.Context, d *Dir, dirPath string) {
 	w.dirs.Add(1)
+	w.dirsRead.Add(1)
 	w.current.Store(dirPath)
 	f, err := os.Open(dirPath)
 	if err != nil {
@@ -241,7 +380,7 @@ func (w *Walker) entry(d *Dir, dirPath string, e fs.DirEntry) {
 		if !w.devices[st.dev] {
 			return
 		}
-		d.addDir(name)
+		w.stamp(d.addDir(name), st)
 		if name == ".git" {
 			d.marks |= markGit
 		}
@@ -266,24 +405,27 @@ func (w *Walker) entry(d *Dir, dirPath string, e fs.DirEntry) {
 	}
 	d.own += st.alloc
 	d.ownFiles++
-	if st.mtime > d.newest {
-		d.newest = st.mtime
-	}
+	d.newest = max(d.newest, st.mtimeNs/int64(time.Second))
 	if st.alloc >= w.opts.KeepFileBytes && w.opts.KeepFileBytes > 0 {
 		d.big = append(d.big, File{name: name, bytes: st.alloc})
 	}
+	w.addGlobs(d, name, st.alloc)
+	w.files.Add(1)
+	w.bytes.Add(st.alloc)
+	if d.top >= 0 {
+		w.tops[d.top].Add(st.alloc)
+	}
+}
+
+// addGlobs adds n bytes to each glob of d that matches the file name.
+func (w *Walker) addGlobs(d *Dir, name string, n int64) {
 	for _, g := range w.opts.Globs {
 		if ok, _ := path.Match(g, name); ok {
 			if d.globs == nil {
 				d.globs = map[string]int64{}
 			}
-			d.globs[g] += st.alloc
+			d.globs[g] += n
 		}
-	}
-	w.files.Add(1)
-	w.bytes.Add(st.alloc)
-	if d.top >= 0 {
-		w.tops[d.top].Add(st.alloc)
 	}
 }
 
@@ -293,6 +435,11 @@ func (w *Walker) denied(d *Dir, dirPath string, err error) {
 		return
 	}
 	d.noAccess = true
+	w.addNoAccess(dirPath)
+}
+
+// addNoAccess counts a folder that the walk cannot read.
+func (w *Walker) addNoAccess(dirPath string) {
 	w.noAccess.Add(1)
 	w.mu.Lock()
 	if len(w.tree.NoAccess) < maxNoAccessPaths {

@@ -29,6 +29,12 @@ type Dir struct {
 	marks    uint8
 	noAccess bool
 
+	// The lstat of the folder itself. An incremental scan reads the
+	// folder again when one of them changes.
+	mtimeNs int64
+	ctimeNs int64
+	ino     uint64
+
 	bytes  int64
 	files  int64
 	latest int64
@@ -82,6 +88,22 @@ func newTree(root, goos string) *Tree {
 	}
 }
 
+// setStamp keeps the lstat facts that an incremental scan compares.
+func (d *Dir) setStamp(st stat) {
+	d.mtimeNs, d.ctimeNs, d.ino = st.mtimeNs, st.ctimeNs, st.ino
+}
+
+// sameStamp is true when st shows no change of the folder entries.
+func (d *Dir) sameStamp(st stat) bool {
+	return d.mtimeNs == st.mtimeNs && d.ctimeNs == st.ctimeNs && d.ino == st.ino
+}
+
+// clear removes what a read of the folder found, before a new read.
+func (d *Dir) clear() {
+	d.kids, d.big, d.globs = nil, nil, nil
+	d.own, d.ownFiles, d.newest, d.marks, d.noAccess = 0, 0, 0, 0, false
+}
+
 func (d *Dir) addDir(name string) *Dir {
 	k := &Dir{name: name, parent: d, depth: d.depth + 1, top: d.top}
 	d.kids = append(d.kids, k)
@@ -117,6 +139,12 @@ func (t *Tree) rollup() {
 		}
 	}
 	walk(t.Root)
+}
+
+// total returns the bytes of all files of the tree.
+func (t *Tree) total() int64 {
+	t.rollup()
+	return t.Root.bytes
 }
 
 // Prune makes the pruned tree. A node smaller than both minBytes and

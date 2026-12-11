@@ -130,7 +130,7 @@ func (g golden) scanLines() ([]byte, error) {
 		home: g.home,
 		now:  func() time.Time { return goldenNow.Add(12340 * time.Millisecond) },
 	}
-	res := s.result(t, goldenNow, g.fs, []string{})
+	res := s.result(t, goldenNow, g.fs, []string{}, nil)
 	res.User = "dev"
 	res.Hostname = "dev-" + g.os
 

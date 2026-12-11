@@ -13,16 +13,16 @@ import (
 	"github.com/towertail/sampler/pkg/schema"
 )
 
-// TestScanFixtures decodes each line of testdata/scan-<os>.ndjson with
-// no unknown keys. Together the fixtures must hold each key of the
+// TestScanFixtures decodes each line of testdata/scan-<name>.ndjson
+// with no unknown keys. Together the fixtures must hold each key of the
 // progress and result lines.
 func TestScanFixtures(t *testing.T) {
 	seen := map[string]map[string]bool{
 		schema.ScanLineProgress: {},
 		schema.ScanLineResult:   {},
 	}
-	for _, goos := range []string{"darwin", "linux", "windows"} {
-		raw, err := os.ReadFile("../../testdata/scan-" + goos + ".ndjson")
+	for _, name := range []string{"darwin", "linux", "windows", "incremental", "incremental-fallback"} {
+		raw, err := os.ReadFile("../../testdata/scan-" + name + ".ndjson")
 		if err != nil {
 			t.Fatal(err)
 		}
@@ -32,10 +32,10 @@ func TestScanFixtures(t *testing.T) {
 		for sc.Scan() {
 			var l schema.ScanLine
 			if err := json.Unmarshal(sc.Bytes(), &l); err != nil {
-				t.Fatalf("%s: %v", goos, err)
+				t.Fatalf("%s: %v", name, err)
 			}
 			if l.V != schema.ScanVersion {
-				t.Errorf("%s: v = %d", goos, l.V)
+				t.Errorf("%s: v = %d", name, l.V)
 			}
 			var v any
 			switch l.T {
@@ -44,12 +44,12 @@ func TestScanFixtures(t *testing.T) {
 			case schema.ScanLineResult:
 				v = &schema.ScanResult{}
 			default:
-				t.Fatalf("%s: unexpected line type %q", goos, l.T)
+				t.Fatalf("%s: unexpected line type %q", name, l.T)
 			}
 			dec := json.NewDecoder(bytes.NewReader(sc.Bytes()))
 			dec.DisallowUnknownFields()
 			if err := dec.Decode(v); err != nil {
-				t.Fatalf("%s %s: %v", goos, l.T, err)
+				t.Fatalf("%s %s: %v", name, l.T, err)
 			}
 			var m any
 			_ = json.Unmarshal(sc.Bytes(), &m)
@@ -60,10 +60,13 @@ func TestScanFixtures(t *testing.T) {
 				}
 				seen[l.T][k] = true
 			}
+			if res, ok := v.(*schema.ScanResult); ok {
+				checkScanMode(t, name, res)
+			}
 			last = l.T
 		}
 		if last != schema.ScanLineResult {
-			t.Errorf("%s: last line is %q, want result", goos, last)
+			t.Errorf("%s: last line is %q, want result", name, last)
 		}
 	}
 	want := map[string]reflect.Type{
@@ -76,5 +79,22 @@ func TestScanFixtures(t *testing.T) {
 				t.Errorf("%s key %q is in no scan fixture", typ, k)
 			}
 		}
+	}
+}
+
+// checkScanMode checks the mode keys of a result: a fallback is a full
+// walk, and an incremental scan has no fallback.
+func checkScanMode(t *testing.T, name string, res *schema.ScanResult) {
+	t.Helper()
+	inc := res.Incremental
+	switch {
+	case res.Mode == "" && inc != nil:
+		t.Errorf("%s: incremental with no mode", name)
+	case res.Mode == schema.ScanModeIncremental && (inc == nil || inc.Fallback != "" || inc.BaseTS == ""):
+		t.Errorf("%s: incremental scan with incremental = %+v", name, inc)
+	case inc != nil && inc.Fallback != "" && res.Mode != schema.ScanModeFull:
+		t.Errorf("%s: fallback %q with mode %q", name, inc.Fallback, res.Mode)
+	case res.Mode != "" && res.Mode != schema.ScanModeFull && res.Mode != schema.ScanModeIncremental:
+		t.Errorf("%s: mode %q", name, res.Mode)
 	}
 }

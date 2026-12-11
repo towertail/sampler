@@ -77,7 +77,8 @@ func ExecScanStarter(stderr io.Writer) ScanStarter {
 type scanJob schema.DiskScanPayload
 
 // args gives the scan flags. A zero value keeps the scan default.
-func (j scanJob) args() []string {
+// indexDir is the folder of the size index.
+func (j scanJob) args(indexDir string) []string {
 	args := []string{"scan", "--progress-interval", "2s"}
 	if j.Root != "" {
 		args = append(args, "--root", j.Root)
@@ -91,6 +92,15 @@ func (j scanJob) args() []string {
 	if j.MinFrac != nil {
 		args = append(args, "--min-frac", strconv.FormatFloat(*j.MinFrac, 'g', -1, 64))
 	}
+	if j.Mode != "" {
+		args = append(args, "--mode", j.Mode)
+	}
+	if j.Index || j.Mode == schema.ScanModeIncremental {
+		args = append(args, "--index")
+		if indexDir != "" {
+			args = append(args, "--index-dir", indexDir)
+		}
+	}
 	return args
 }
 
@@ -100,6 +110,7 @@ type ScanRunner struct {
 	endpoint string
 	token    string
 	allow    bool
+	indexDir string
 	client   *http.Client
 	start    ScanStarter
 	stderr   io.Writer
@@ -117,6 +128,7 @@ func NewScanRunner(cfg Config, client *http.Client, start ScanStarter, stderr io
 		endpoint: cfg.Endpoint,
 		token:    cfg.Token,
 		allow:    cfg.AllowDiskScan,
+		indexDir: cfg.ScanIndexDir,
 		client:   client,
 		start:    start,
 		stderr:   stderr,
@@ -171,7 +183,7 @@ func (r *ScanRunner) release() {
 // run reads the lines of one scan and sends them. Each path ends the
 // job with an error, cancelled or result line, if the server is there.
 func (r *ScanRunner) run(ctx context.Context, job scanJob) {
-	proc, err := r.start(ctx, job.args())
+	proc, err := r.start(ctx, job.args(r.indexDir))
 	if err != nil {
 		r.logErr(job.JobID, r.postError(ctx, job.JobID, "start the scan: "+err.Error()))
 		return

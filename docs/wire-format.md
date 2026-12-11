@@ -60,10 +60,10 @@ Used over a persistent SSH channel when the user wants sub-10s updates without p
 ### 3.4 Scan mode
 
 ```
-~/.towertail/towertail-sampler scan [--root <dir>] [--max-depth 6] [--min-bytes 50MB] [--min-frac 0.002] [--progress-interval 1s]
+~/.towertail/towertail-sampler scan [--root <dir>] [--max-depth 6] [--min-bytes 50MB] [--min-frac 0.002] [--progress-interval 1s] [--mode full|incremental] [--index]
 ```
 
-Scans the disk usage below a folder. The app starts a scan only when the user asks for one. The scan is read-only: it deletes nothing and writes no files. It writes NDJSON lines on stdout:
+Scans the disk usage below a folder. The app starts a scan only when the user asks for one. The scan is read-only: it deletes nothing and writes no file, except the size index with `--index`. It writes NDJSON lines on stdout:
 
 1. Zero or more `progress` lines, at most one for each `--progress-interval`.
 2. One last line: `result`, `error` or `cancelled`.
@@ -75,12 +75,32 @@ Scans the disk usage below a folder. The app starts a scan only when the user as
 | `--min-bytes <size>` | `50MB` | A node smaller than this and smaller than `--min-frac` of the root goes into the `other` node of its parent. `KB`, `MB`, `GB`, `TB` are powers of 1000. `KiB`, `MiB`, `GiB`, `TiB` are powers of 1024. |
 | `--min-frac <float>` | 0.002 | See `--min-bytes`. Must be in [0, 1). `0` sets no fraction floor: the floor is `--min-bytes`. |
 | `--progress-interval <dur>` | 1s | Time between progress lines. |
+| `--mode <mode>` | `full` | `full` reads each folder. `incremental` reads only the folders that changed since the size index. `incremental` turns on `--index`. Another value gives exit code 2. |
+| `--index` | off | Read and write the size index of the root (see below). |
+| `--index-dir <dir>` | `~/.towertail/scan-index` | Hidden. Folder of the size index. |
 
 **Stop.** The scan stops when stdin closes (EOF), or on SIGTERM or SIGINT. It then writes a `cancelled` line within 500 ms. A caller that does not want to stop the scan must keep stdin open.
 
 **Exit codes.** `0` after a `result` or `cancelled` line. `1` after an `error` line. `2` for a bad flag, also after an `error` line.
 
 **Load.** The scan lowers its own priority first: nice 10 and the idle I/O class on Linux, nice 10 on macOS, and the background mode on Windows. It reads folders with at most 8 goroutines. It does not follow symlinks, and it does not cross into another filesystem. On macOS with `--root /`, it enters the data volume through its firmlinks and skips `/System/Volumes/Data`, so each file counts once. A file with more than one hard link counts once.
+
+**Size index.** With `--index`, a scan that did not fail writes the full folder tree of the root to `<index-dir>/<hex of the first 16 bytes of sha256(root)>.gob.gz`. The file has folder names, sizes, file counts, the names and sizes of large files (1 MiB and more, or `--min-bytes` when smaller) and the mtime, ctime and inode of each folder. It has no file content. The folder has mode 0700 and the file has mode 0600. The sampler writes a temp file and renames it. It writes no index for a tree of more than 2 million folders, and then puts the reason in `errors`.
+
+**Incremental scan.** With `--mode incremental`, the scan does an `lstat` of each folder of the index. It reads a folder again when its mtime, ctime or inode changed: this shows new, removed and renamed entries. It reads new folders in full and drops folders that are gone. It also does an `lstat` of each large file of a folder with no change, because a file that grows in place (a log, a disk image) does not change its folder. Windows has no ctime and no inode here, so the scan compares only the mtime. A folder that changed less than 2 s before the walk is read again on the next scan, because some filesystems keep coarse times. The result is the same as the result of a full scan, except for a small file that grows in place. These checks catch that:
+
+- **Age.** When the last full walk is older than 7 days, the scan does a full walk.
+- **Drift.** When the root is the mount point of `fs`, the scan compares the change of `fs.used` with the change of the scanned bytes since the index. A gap of more than 1 GiB and more than 1 % of `fs.total` makes a full walk.
+
+A full walk in place of an incremental scan is not an error. The result then has `mode: "full"` and `incremental.fallback` gives the reason:
+
+| `fallback` | Reason |
+|---|---|
+| `no_index` | There is no index of the root. |
+| `index_bad` | The index does not decode, or it has other walk options (another sampler version or `--min-bytes`). |
+| `index_old` | The last full walk is older than 7 days. |
+| `root_changed` | The root is on another device than in the index. |
+| `drift` | The gap between `fs.used` and the scanned bytes is too large (see above). |
 
 **Sizes.** All sizes are allocated bytes (blocks × 512 on Unix, the size rounded up to the cluster size on Windows). A sparse file counts only its used blocks.
 
@@ -110,7 +130,9 @@ Each line has `t` (the line type) and `v` (the scan version, now `1`). The scan 
  "no_access":{"dirs":["/root"],"count":1,"bytes_est":null},
  "tree":{"n":"/home/dev","b":64502427648,"cat":"other","c":[...]},
  "recs":[...],"errors":[],
- "limits":{"max_depth":6,"min_bytes":50000000}}
+ "limits":{"max_depth":6,"min_bytes":50000000},
+ "mode":"incremental",
+ "incremental":{"base_ts":"2026-09-30T12:00:00.000Z","source":"mtime","dirs_checked":219464,"dirs_read":310,"files_checked":4120}}
 ```
 
 | Key | Meaning |
@@ -124,6 +146,8 @@ Each line has `t` (the line type) and `v` (the scan version, now `1`). The scan 
 | `no_access.bytes_est` | `fs.used − scanned_bytes` when the root is a mount point, else `null`. |
 | `errors` | Problems that did not stop the scan. |
 | `limits` | The prune limits of this result. `max_depth` is `--max-depth`. `min_bytes` is the effective floor: the smaller of `--min-bytes` and `--min-frac` × `tree.b`, and 1 at least. Older samplers leave it out. |
+| `mode` | The mode that ran: `full` or `incremental`. Only a scan with `--index` has it. Older samplers leave it out. |
+| `incremental` | Only when `--mode incremental` was given, also on a full walk. `base_ts` is the time of the scan that made the index (empty with no usable index). `source` is how the scan finds changes: `mtime` (later `fsevents` and `usn`). `dirs_checked` is the number of folders that the scan compared with the index, `dirs_read` the number that it read again, and `files_checked` the number of large files that it did an `lstat` of. `fallback` is the reason for a full walk, and is not there when the incremental scan ran. On a `drift` fallback, the counts are of the incremental pass that the scan did not use. |
 
 **Refresh of a folder.** To scan one folder again with the limits of an earlier result, the app runs:
 
@@ -179,7 +203,7 @@ The sampler never recommends a path in or above a path of the never list (trash,
 {"t":"cancelled","v":1}
 ```
 
-The fixtures `testdata/scan-linux.ndjson`, `testdata/scan-darwin.ndjson` and `testdata/scan-windows.ndjson` are the contract of the scan lines. Each release has them as assets.
+The fixtures `testdata/scan-linux.ndjson`, `testdata/scan-darwin.ndjson`, `testdata/scan-windows.ndjson`, `testdata/scan-incremental.ndjson` and `testdata/scan-incremental-fallback.ndjson` are the contract of the scan lines. Each release has them as assets.
 
 ### 3.3 Control flags
 
@@ -269,14 +293,14 @@ Push mode sends samples over HTTPS to a Towertail server. The server contract is
 | `gone` | The reason of a 410. Empty when there is none. |
 | `reboot` | The reboot entry that works: `linger`, `launchagent`, `launchagent+cron`, `cron` or `none`. |
 
-**Disk scans.** On a `disk_scan` message, the sampler starts `towertail-sampler scan` as a subprocess of its own binary, with `--progress-interval 2s` and the `root`, `max_depth` and `min_bytes` of the message. A key with a zero value keeps the default of §3.4. When the message has `min_frac`, the sampler passes it as `--min-frac`, also when it is `0`. The subprocess lowers its own priority. The push process keeps its priority, and samples continue at the normal interval.
+**Disk scans.** On a `disk_scan` message, the sampler starts `towertail-sampler scan` as a subprocess of its own binary, with `--progress-interval 2s` and the `root`, `max_depth` and `min_bytes` of the message. A key with a zero value keeps the default of §3.4. When the message has `min_frac`, the sampler passes it as `--min-frac`, also when it is `0`. When the message has `mode` (`full` or `incremental`), the sampler passes it as `--mode`. No `mode` is a full scan. When the message has `"index": true`, or `mode` is `incremental`, the sampler passes `--index` and keeps the index in `~/.towertail/scan-index/` (`<home>/scan-index/` with `--home`). The subprocess lowers its own priority. The push process keeps its priority, and samples continue at the normal interval.
 
 - The sampler runs one scan at a time. It posts an `error` line with `a scan already runs on this host` for a second job.
 - Without `--allow-disk-scan`, the sampler starts no scan. It posts an `error` line with `disk scans are off on this host: run the sampler with --allow-disk-scan`.
 - It posts each `progress`, `error` and `cancelled` line to `POST /v1/disk-scans/{job}/progress`. When the response has `"cancel": true`, or the status is 403 or 404, it closes the stdin of the scan. The scan then writes a `cancelled` line, and the sampler posts it.
 - It gzips the `result` line in memory and sends it with `PUT /v1/disk-scans/{job}/result`. It tries again 3 times after a network error, 429 or 5xx, with 1 s, 2 s and 4 s between the attempts. When the PUT fails, or the gzip body is more than 16 MiB, it posts an `error` line.
 - When the scan stops with no last line, the sampler posts an `error` line.
-- The sampler writes no scan data to disk.
+- The sampler writes no scan data to disk, except the size index of §3.4 when the message asks for it.
 
 **Agent detail.** On an `agent_detail` message, the sampler reads the detail of one process and its AI agent (§3.6) and sends it. The gate is the agents feature: the message works by default and `--no-agents` turns it off. It needs no `--allow-control`.
 
@@ -648,7 +672,7 @@ Running as the SSH-authenticated **non-root** user:
 
 **AI sessions.** The sampler reads the environment of a process only for a fixed allow-list of keys. The keys come from the agent and driver profiles. It drops all other values at once and never logs a value. It never reads `~/.claude/sessions/*.key`. Detail runs only for processes of the sampler user. The detail commands (`tmux`, `orca`) run with no shell and a 2 s limit. `--no-agents` turns the whole feature off.
 
-**Scans.** The `scan` subcommand runs as the SSH user and needs no privilege. Folders that the user cannot read go into `no_access`. On macOS, the app that starts the sampler needs Full Disk Access to read `~/Library/Mail`, `~/Library/Messages` and other protected folders. Without it these folders are in `no_access`. A recommendation with `elevated: true` needs `sudo` or an administrator shell. The sampler never runs these commands: the user copies them.
+**Scans.** The `scan` subcommand runs as the SSH user and needs no privilege. The size index (`--index`) holds folder names, the names of large files and their sizes. It holds no file content. Its folder has mode 0700 and its files have mode 0600. Folders that the user cannot read go into `no_access`. On macOS, the app that starts the sampler needs Full Disk Access to read `~/Library/Mail`, `~/Library/Messages` and other protected folders. Without it these folders are in `no_access`. A recommendation with `elevated: true` needs `sudo` or an administrator shell. The sampler never runs these commands: the user copies them.
 
 **Windows permissions.** `IsRoot()` on Windows maps to an **elevated token** (same thing as a process launched from an "Administrator: PowerShell" session). Non-elevated users already see per-process `read_bytes`/`write_bytes` for their own processes via `GetProcessIoCounters`; running elevated extends that to all users' processes and unlocks kernel-protected entries (PID 0, PID 4 System). Aggregate CPU/mem/disk/net need no elevation. The sampler detects elevation via `OpenProcessToken` + `TokenElevation` and surfaces it as `procs.root=true`.
 
@@ -705,7 +729,7 @@ The build script iterates the seven triples, runs the Go build, and writes `<tri
 - **macOS integration** has to run on the dev machine directly (no darwin-in-docker). A simple `go test -tags=integration` with `runtime.GOOS == "darwin"` gates.
 - **Schema contract test** in Go: `pkg/schema` decodes `testdata/sample-v1.json` with unknown fields disallowed, encodes it again, and checks that each JSON key of the schema types is in the fixture. `cmd/sampler` builds one live sample and checks that each key is in the fixture.
 - **Agent detail contract test.** `pkg/schema` decodes `testdata/agent-detail-v1.json` with unknown fields disallowed, and checks that the fixture holds each key of `AgentDetail`. The kill tests use fake process tables and, on unix, a process tree that the test starts itself.
-- **Scan contract test.** `internal/scan` makes `testdata/scan-<os>.ndjson` from fake trees (`go test ./internal/scan -run TestGoldenFixtures -update`) and fails when a fixture is out of date. `pkg/schema` decodes each line with unknown fields disallowed and checks that the fixtures hold each key of the scan types. The scan tests also run each `sh` command in bash and each `pwsh` command in PowerShell (when it is installed) with awkward folder names.
+- **Scan contract test.** `internal/scan` makes `testdata/scan-<os>.ndjson` from fake trees (`go test ./internal/scan -run TestGoldenFixtures -update`) and fails when a fixture is out of date. The `testdata/scan-incremental*.ndjson` fixtures are written by hand. `pkg/schema` decodes each line with unknown fields disallowed and checks that the fixtures hold each key of the scan types. The scan tests also run each `sh` command in bash and each `pwsh` command in PowerShell (when it is installed) with awkward folder names.
 - **Schema contract test** on the client side: decode the same fixture into the client `Sample` type and fail on unknown fields. Each sampler release ships `sample-v1.json`, `agent-detail-v1.json` and the `scan-<os>.ndjson` fixtures as assets for these tests.
 
 ---

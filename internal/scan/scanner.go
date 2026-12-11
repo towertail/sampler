@@ -2,11 +2,14 @@ package scan
 
 import (
 	"context"
+	"errors"
 	"fmt"
+	"io/fs"
 	"os"
 	"os/user"
 	"path/filepath"
 	"runtime"
+	"slices"
 	"strconv"
 	"strings"
 	"time"
@@ -27,6 +30,12 @@ type Config struct {
 	// floor. A negative value is the default.
 	MinFrac          float64
 	ProgressInterval time.Duration
+	// Mode is schema.ScanModeFull or schema.ScanModeIncremental. Empty
+	// is full. Incremental needs IndexDir.
+	Mode string
+	// IndexDir is the folder of the size index. Empty reads and writes
+	// no index.
+	IndexDir string
 }
 
 // Defaults of the scan flags.
@@ -36,12 +45,23 @@ const (
 	DefaultMinFrac  = 0.002
 )
 
+// maxIndexAge is the age of the last full walk after which an
+// incremental scan does a full walk again.
+const maxIndexAge = 7 * 24 * time.Hour
+
+// minDrift is the smallest gap between the change of fs.used and the
+// change of the index total that makes a full walk. The gap must also
+// be more than 1% of the disk.
+const minDrift = 1 << 30
+
 // Scanner runs one scan.
 type Scanner struct {
 	cfg  Config
 	os   string
 	home string
 	now  func() time.Time
+	// fs reads the filesystem that holds the root. Tests replace it.
+	fs func(root string) (*schema.ScanFS, error)
 }
 
 // NewScanner returns a Scanner for cfg.
@@ -56,7 +76,9 @@ func NewScanner(cfg Config) *Scanner {
 		cfg.MinFrac = DefaultMinFrac
 	}
 	home, _ := os.UserHomeDir()
-	return &Scanner{cfg: cfg, os: runtime.GOOS, home: home, now: time.Now}
+	s := &Scanner{cfg: cfg, os: runtime.GOOS, home: home, now: time.Now}
+	s.fs = s.filesystem
+	return s
 }
 
 // Run scans the root. It returns ctx.Err() when ctx ends first.
@@ -67,17 +89,72 @@ func (s *Scanner) Run(ctx context.Context, progress func(schema.ScanProgress)) (
 		return schema.ScanResult{}, err
 	}
 	var errs []string
-	fsInfo, err := s.filesystem(root)
+	fsInfo, err := s.fs(root)
 	if err != nil {
 		errs = append(errs, err.Error())
 	}
+	opts := s.options(root, fsInfo)
 
-	rules := RulesFor(s.os)
+	var store *IndexStore
+	if s.cfg.IndexDir != "" {
+		store = NewIndexStore(s.cfg.IndexDir)
+	}
+	var (
+		t    *Tree
+		inc  *schema.ScanIncremental
+		meta = IndexMeta{
+			Root: root, OS: s.os, FullTS: start, BuiltTS: start, Source: schema.ScanSourceMtime,
+			KeepFileBytes: opts.KeepFileBytes, Globs: opts.Globs,
+		}
+	)
+	if fsInfo != nil {
+		meta.FSUsed = fsInfo.Used
+	}
+	if st, err := lstat(root); err == nil {
+		meta.Dev = st.dev
+	}
+	if store != nil && s.cfg.Mode == schema.ScanModeIncremental {
+		inc = &schema.ScanIncremental{Source: schema.ScanSourceMtime}
+		var fullTS time.Time
+		t, fullTS, err = s.incremental(ctx, store, meta, fsInfo, inc, progress)
+		if err != nil {
+			return schema.ScanResult{}, err
+		}
+		if t != nil {
+			meta.FullTS = fullTS
+		}
+	}
+	mode := schema.ScanModeIncremental
+	if t == nil {
+		mode = schema.ScanModeFull
+		if t, err = NewWalker(opts).Run(ctx, progress); err != nil {
+			return schema.ScanResult{}, err
+		}
+	}
+	if store != nil {
+		if err := store.Save(t, meta); err != nil {
+			errs = append(errs, "size index: "+err.Error())
+		}
+	}
+
+	res := s.result(t, start, fsInfo, errs, inc)
+	if store != nil {
+		res.Mode = mode
+	}
+	if u, err := user.Current(); err == nil {
+		res.User = u.Username
+	}
+	res.Hostname, _ = os.Hostname()
+	return res, nil
+}
+
+// options returns the walk options for root.
+func (s *Scanner) options(root string, fsInfo *schema.ScanFS) Options {
 	opts := Options{
 		Root:             root,
 		OS:               s.os,
 		KeepFileBytes:    min(s.cfg.MinBytes, 1<<20),
-		Globs:            rules.Globs(),
+		Globs:            RulesFor(s.os).Globs(),
 		ProgressInterval: s.cfg.ProgressInterval,
 	}
 	if fsInfo != nil {
@@ -93,22 +170,59 @@ func (s *Scanner) Run(ctx context.Context, progress func(schema.ScanProgress)) (
 			opts.Skip = append(opts.Skip, data)
 		}
 	}
+	return opts
+}
 
-	t, err := NewWalker(opts).Run(ctx, progress)
+// incremental updates the index of cur.Root. cur holds the facts of
+// this scan. It returns a nil tree and sets inc.Fallback when the scan
+// must do a full walk. It also returns the time of the last full walk.
+func (s *Scanner) incremental(ctx context.Context, store *IndexStore, cur IndexMeta, fsInfo *schema.ScanFS, inc *schema.ScanIncremental, progress func(schema.ScanProgress)) (*Tree, time.Time, error) {
+	base, meta, err := store.Load(cur.Root)
+	switch {
+	case errors.Is(err, fs.ErrNotExist):
+		inc.Fallback = schema.ScanFallbackNoIndex
+		return nil, time.Time{}, nil
+	case err != nil:
+		inc.Fallback = schema.ScanFallbackIndexBad
+		return nil, time.Time{}, nil
+	}
+	inc.BaseTS = schema.FormatTS(meta.BuiltTS)
+	switch {
+	case meta.OS != cur.OS || meta.KeepFileBytes != cur.KeepFileBytes || !slices.Equal(meta.Globs, cur.Globs):
+		inc.Fallback = schema.ScanFallbackIndexBad
+	case meta.Dev != cur.Dev:
+		inc.Fallback = schema.ScanFallbackRootChanged
+	case cur.BuiltTS.Sub(meta.FullTS) > maxIndexAge:
+		inc.Fallback = schema.ScanFallbackIndexOld
+	}
+	if inc.Fallback != "" {
+		return nil, time.Time{}, nil
+	}
+
+	before := base.total()
+	t, stats, err := NewWalker(s.options(cur.Root, fsInfo)).Update(ctx, base, progress)
 	if err != nil {
-		return schema.ScanResult{}, err
+		return nil, time.Time{}, err
 	}
-	res := s.result(t, start, fsInfo, errs)
-	if u, err := user.Current(); err == nil {
-		res.User = u.Username
+	inc.DirsChecked, inc.DirsRead, inc.FilesChecked = stats.DirsChecked, stats.DirsRead, stats.FilesChecked
+	// A small file that grows in place changes no folder. When the
+	// root is a mount point, fs.used shows such a change.
+	if fsInfo != nil && fsInfo.Mount == cur.Root && meta.FSUsed > 0 {
+		gap := (fsInfo.Used - meta.FSUsed) - (t.total() - before)
+		if gap < 0 {
+			gap = -gap
+		}
+		if gap > max(minDrift, fsInfo.Total/100) {
+			inc.Fallback = schema.ScanFallbackDrift
+			return nil, time.Time{}, nil
+		}
 	}
-	res.Hostname, _ = os.Hostname()
-	return res, nil
+	return t, meta.FullTS, nil
 }
 
 // result prunes the tree, finds the recommendations and makes the
 // result line. It does not set the user and the host name.
-func (s *Scanner) result(t *Tree, start time.Time, fsInfo *schema.ScanFS, errs []string) schema.ScanResult {
+func (s *Scanner) result(t *Tree, start time.Time, fsInfo *schema.ScanFS, errs []string, inc *schema.ScanIncremental) schema.ScanResult {
 	floor := t.Prune(s.cfg.MinBytes, s.cfg.MinFrac, s.cfg.MaxDepth)
 	t.categorize(s.home)
 	recs := RulesFor(s.os).Apply(t, s.home, start)
@@ -129,6 +243,7 @@ func (s *Scanner) result(t *Tree, start time.Time, fsInfo *schema.ScanFS, errs [
 		Recs:         recs,
 		Errors:       errs,
 		Limits:       &schema.ScanLimits{MaxDepth: s.cfg.MaxDepth, MinBytes: floor},
+		Incremental:  inc,
 	}
 	if res.NoAccess.Dirs == nil {
 		res.NoAccess.Dirs = []string{}

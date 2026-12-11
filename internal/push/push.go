@@ -35,8 +35,10 @@ type Config struct {
 	AllowControl  bool
 	// AllowDiskScan lets disk_scan control messages start a scan.
 	AllowDiskScan bool
-	Heartbeat     time.Duration
-	Insecure      bool
+	// ScanIndexDir is the folder of the disk scan size index.
+	ScanIndexDir string
+	Heartbeat    time.Duration
+	Insecure     bool
 	// Recorder gets the result of each push. Nil means no record.
 	Recorder Recorder
 	// UserAgent is sent with each ingest request. Empty sends the Go default.

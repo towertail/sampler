@@ -108,6 +108,44 @@ func TestScanBadFlag(t *testing.T) {
 	}
 }
 
+func TestScanModeFlag(t *testing.T) {
+	root := t.TempDir()
+	if err := os.WriteFile(filepath.Join(root, "f"), make([]byte, 5000), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	idx := filepath.Join(t.TempDir(), "idx")
+	scan := func() schema.ScanResult {
+		t.Helper()
+		pr, pw := io.Pipe()
+		defer pw.Close()
+		setStdin(t, pr)
+		var out, errb bytes.Buffer
+		if code := run([]string{"scan", "--root", root, "--mode", "incremental", "--index-dir", idx}, &out, &errb); code != 0 {
+			t.Fatalf("exit = %d, stderr = %s", code, errb.String())
+		}
+		_, raw := lines(t, out.Bytes())
+		dec := json.NewDecoder(bytes.NewReader(raw[len(raw)-1]))
+		dec.DisallowUnknownFields()
+		var res schema.ScanResult
+		if err := dec.Decode(&res); err != nil {
+			t.Fatal(err)
+		}
+		return res
+	}
+	if res := scan(); res.Mode != schema.ScanModeFull || res.Incremental == nil || res.Incremental.Fallback != schema.ScanFallbackNoIndex {
+		t.Errorf("first scan: mode %q, incremental %+v", res.Mode, res.Incremental)
+	}
+	if res := scan(); res.Mode != schema.ScanModeIncremental || res.Incremental == nil || res.Incremental.Fallback != "" {
+		t.Errorf("second scan: mode %q, incremental %+v", res.Mode, res.Incremental)
+	}
+
+	setStdin(t, strings.NewReader(""))
+	var out, errb bytes.Buffer
+	if code := run([]string{"scan", "--root", root, "--mode", "bad"}, &out, &errb); code != 2 {
+		t.Fatalf("--mode bad: exit = %d, want 2", code)
+	}
+}
+
 func TestScanMissingRoot(t *testing.T) {
 	pr, pw := io.Pipe()
 	defer pw.Close()

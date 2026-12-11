@@ -49,6 +49,9 @@ func (h Home) ConfigPath() string { return filepath.Join(h.Dir, "sampler.json") 
 func (h Home) TokenPath() string  { return filepath.Join(h.Dir, "sampler.token") }
 func (h Home) StatePath() string  { return filepath.Join(h.Dir, "sampler.state.json") }
 
+// ScanIndexDir is the folder of the disk scan size index.
+func (h Home) ScanIndexDir() string { return filepath.Join(h.Dir, "scan-index") }
+
 // AgentsCachePath is the file of the one-shot AI session cache.
 func (h Home) AgentsCachePath() string { return filepath.Join(h.Dir, "agents-cache.json") }
 

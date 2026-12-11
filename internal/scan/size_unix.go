@@ -13,7 +13,8 @@ type stat struct {
 	dev     uint64
 	ino     uint64
 	nlink   uint64
-	mtime   int64
+	mtimeNs int64
+	ctimeNs int64
 	dir     bool
 	regular bool
 }
@@ -25,12 +26,13 @@ func lstat(path string) (stat, error) {
 	if err != nil {
 		return stat{}, err
 	}
-	s := stat{mtime: fi.ModTime().Unix(), dir: fi.IsDir(), regular: fi.Mode().IsRegular()}
+	s := stat{mtimeNs: fi.ModTime().UnixNano(), dir: fi.IsDir(), regular: fi.Mode().IsRegular()}
 	if st, ok := fi.Sys().(*syscall.Stat_t); ok {
 		s.alloc = int64(st.Blocks) * 512
 		s.dev = uint64(st.Dev)
 		s.ino = uint64(st.Ino)
 		s.nlink = uint64(st.Nlink)
+		s.ctimeNs = ctimeNs(st)
 	} else {
 		s.alloc = fi.Size()
 	}

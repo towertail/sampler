@@ -18,7 +18,8 @@ type stat struct {
 	dev     uint64
 	ino     uint64
 	nlink   uint64
-	mtime   int64
+	mtimeNs int64
+	ctimeNs int64
 	dir     bool
 	regular bool
 }
@@ -47,13 +48,14 @@ func clusterSize(path string) int64 {
 
 // lstat reads an entry without following a reparse point. alloc is the
 // size rounded up to the cluster size. Windows has no cheap way to read
-// the device and inode, so the walk does not find hard links there.
+// the device and inode, so the walk does not find hard links there. The
+// change time stays 0: an incremental scan compares only the mtime.
 func lstat(path string) (stat, error) {
 	fi, err := os.Lstat(path)
 	if err != nil {
 		return stat{}, err
 	}
-	s := stat{mtime: fi.ModTime().Unix(), dir: fi.IsDir(), regular: fi.Mode().IsRegular(), nlink: 1}
+	s := stat{mtimeNs: fi.ModTime().UnixNano(), dir: fi.IsDir(), regular: fi.Mode().IsRegular(), nlink: 1}
 	if size := fi.Size(); size > 0 {
 		c := clusterSize(path)
 		s.alloc = (size + c - 1) / c * c
