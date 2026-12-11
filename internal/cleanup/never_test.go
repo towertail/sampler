@@ -3,10 +3,12 @@ package cleanup
 import (
 	"os"
 	"path/filepath"
+	"runtime"
 	"testing"
 )
 
 func TestNeverListBlocks(t *testing.T) {
+	skipOnWindows(t)
 	n := BuiltinNever("darwin", "/Users/dev")
 	for _, p := range []string{"/", "/Users", "/Users/dev", "/Users/dev/", "/Users/dev/Documents/x", "/usr/lib", "/usr",
 		"a/.git/b", "/Users/dev/p/.git/objects", "/Users/dev/Library", "/System/Library", "/opt/homebrew", "/private/var/x",
@@ -43,6 +45,7 @@ func TestNeverListBlocks(t *testing.T) {
 // macOS compares names without case and in one Unicode form, so the list
 // must too.
 func TestNeverListFold(t *testing.T) {
+	skipOnWindows(t)
 	n := BuiltinNever("darwin", "/Users/Dev")
 	for _, p := range []string{"/users/dev", "/USERS/DEV", "/USERS/DEV/.SSH/x", "/Users/Dev/p/.GIT/x", "/Users/dev/.\u212Aube/config",
 		"/users/dev/library", "/Users/Dev/Library/Caches/cafe\u0301", "/SYSTEM/x"} {
@@ -73,6 +76,7 @@ func TestNeverListNoHome(t *testing.T) {
 // Another spelling of a never path (a link, or a case variant on a file
 // system that compares without case) is blocked by its identity.
 func TestNeverListIdentity(t *testing.T) {
+	skipOnWindows(t)
 	base, err := filepath.EvalSymlinks(t.TempDir())
 	must(t, err)
 	d := filepath.Join(base, "Never")
@@ -99,5 +103,13 @@ func TestNeverListIdentity(t *testing.T) {
 	}
 	if e.Blocks(filepath.Join(base, "NEVER", "A", "B", "c")) {
 		t.Error("a path below an exact entry is blocked")
+	}
+}
+
+// Cleanup refuses all orders on Windows, so the Unix path and mode checks do not apply there.
+func skipOnWindows(t *testing.T) {
+	t.Helper()
+	if runtime.GOOS == "windows" {
+		t.Skip("cleanup is not supported on Windows")
 	}
 }

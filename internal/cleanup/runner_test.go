@@ -539,6 +539,7 @@ func TestGoCacheTrimAge(t *testing.T) {
 }
 
 func TestExecToolsNoShell(t *testing.T) {
+	skipOnWindows(t)
 	bin := filepath.Join(t.TempDir(), "docker")
 	must(t, os.WriteFile(bin, []byte("#!/bin/sh\n"), 0o700))
 	var got []string
@@ -574,6 +575,7 @@ func TestExecToolsNoShell(t *testing.T) {
 }
 
 func TestStateReplay(t *testing.T) {
+	skipOnWindows(t)
 	p := filepath.Join(t.TempDir(), "state.json")
 	s, err := LoadState(p)
 	must(t, err)
@@ -617,6 +619,7 @@ func TestStateReplay(t *testing.T) {
 }
 
 func TestLogModeAndRotate(t *testing.T) {
+	skipOnWindows(t)
 	p := filepath.Join(t.TempDir(), "cleanup.log")
 	l, err := OpenLog(p)
 	must(t, err)
