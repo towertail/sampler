@@ -75,7 +75,7 @@ func (c *TrustClient) do(ctx context.Context, method, path string, body []byte, 
 		return ErrPlan
 	case resp.StatusCode >= 300:
 		msg, _ := io.ReadAll(io.LimitReader(resp.Body, 512))
-		return fmt.Errorf("server %d: %s", resp.StatusCode, strings.TrimSpace(string(msg)))
+		return fmt.Errorf("server %d: %s", resp.StatusCode, SafeText(strings.TrimSpace(string(msg))))
 	}
 	return json.NewDecoder(io.LimitReader(resp.Body, 64<<10)).Decode(out)
 }

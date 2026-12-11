@@ -3,6 +3,7 @@ package cleanup
 import (
 	"context"
 	"encoding/json"
+	"math"
 	"os"
 	"path/filepath"
 	"strings"
@@ -347,14 +348,94 @@ func TestRunnerSizeBound(t *testing.T) {
 	if maxFolderBytes(1000) != 1000+500+sizeSlack {
 		t.Fatalf("bound = %d", maxFolderBytes(1000))
 	}
-	root, err := os.OpenRoot(h.allow)
+	root, err := os.OpenRoot(a)
 	must(t, err)
 	defer root.Close()
-	if _, err := treeBytes(root, "npm", 50_000); err != ErrTooBig {
+	fi, err := root.Lstat(".")
+	must(t, err)
+	dev, _, _ := fileID(fi)
+	w := devWalk{dev: dev}
+	if _, err := measure(w, root, "", it, h.now, 50_000); err != ErrTooBig {
 		t.Errorf("err = %v, want ErrTooBig", err)
 	}
-	if n, err := treeBytes(root, "npm", 1<<30); err != nil || n < 100_000 {
+	if n, err := measure(w, root, "", it, h.now, 1<<30); err != nil || n < 100_000 {
 		t.Errorf("n = %d, %v", n, err)
+	}
+}
+
+// After the check, a parent folder becomes a link to another folder in
+// the root. The delete must not go to the other folder.
+func TestRunnerParentSwap(t *testing.T) {
+	for _, file := range []bool{false, true} {
+		h := newHost(t)
+		item := h.dir("real/npm", 100)
+		other := h.dir("other/npm", 100)
+		if file {
+			item = filepath.Join(item, "data.bin")
+			other = filepath.Join(other, "data.bin")
+		}
+		pl := h.sign(h.order(h.item("npm-cache/1", schema.ActionDeleteTree, item)))
+		h.r.afterCheck = func() {
+			must(t, os.Rename(filepath.Join(h.allow, "real"), filepath.Join(h.allow, "real-old")))
+			must(t, os.Symlink("other", filepath.Join(h.allow, "real")))
+		}
+		rep := h.run(pl)
+		if rep.Items[0].State != schema.CleanupItemSkipped || !strings.Contains(rep.Items[0].Reason, "not the checked") {
+			t.Errorf("file %v: report = %+v", file, rep)
+		}
+		if !exists(other) || !exists(filepath.Join(h.allow, "real-old", "npm", "data.bin")) {
+			t.Errorf("file %v: a file is gone", file)
+		}
+	}
+}
+
+// Counters are kept by key fingerprint, and a credential id must be
+// canonical base64url.
+func TestRunnerCounterKeys(t *testing.T) {
+	h := newHost(t)
+	h.auth.Counter = 5
+	if rep := h.run(h.sign(h.order())); rep.State != schema.CleanupDone {
+		t.Fatalf("report = %+v", rep)
+	}
+	fp := cleanup.Fingerprint(h.auth.SPKI())
+	if len(h.r.state.Counters) != 1 || h.r.state.Counters[fp] != 5 {
+		t.Errorf("counters = %v, want %s", h.r.state.Counters, fp)
+	}
+	// The same id with other unused bits decodes to the same bytes with a
+	// lax decoder.
+	h.auth.Counter = 6
+	pl := h.sign(h.order())
+	id := pl.Approvals[0].CredentialID
+	const abc = "ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789-_"
+	last := strings.IndexByte(abc, id[len(id)-1])
+	pl.Approvals[0].CredentialID = id[:len(id)-1] + string(abc[last^1])
+	if rep := h.run(pl); rep.Code != schema.BadSignature {
+		t.Errorf("non-canonical id: report = %+v", rep)
+	}
+}
+
+func TestRunnerNoHome(t *testing.T) {
+	for _, home := range []string{"", "rel/home"} {
+		h := newHost(t)
+		a := h.dir("npm", 100)
+		h.r.cfg.UserHome = home
+		rep := h.run(h.sign(h.order(h.item("npm-cache/1", schema.ActionDeleteTree, a))))
+		if rep.Code != schema.BadPolicy || !exists(a) {
+			t.Errorf("home %q: report = %+v", home, rep)
+		}
+	}
+}
+
+func TestRunnerSumOverflow(t *testing.T) {
+	h := newHost(t)
+	a, b := h.dir("a", 10), h.dir("b", 10)
+	x := h.item("npm-cache/1", schema.ActionDeleteTree, a)
+	x.Bytes = 5_000_000_000
+	y := h.item("npm-cache/2", schema.ActionDeleteTree, b)
+	y.Bytes = math.MaxInt64 - 1_000_000_000
+	rep := h.run(h.sign(h.order(x, y)))
+	if rep.Code != schema.TooLarge || !exists(a) || !exists(b) {
+		t.Errorf("report = %+v", rep)
 	}
 }
 

@@ -95,7 +95,7 @@ func decodeApproval(a schema.CleanupApproval) (decodedApproval, error) {
 		dst *[]byte
 		src string
 	}{{&d.credID, a.CredentialID}, {&d.authData, a.AuthenticatorData}, {&d.clientJSON, a.ClientDataJSON}, {&d.sig, a.Signature}} {
-		if *f.dst, err = base64.RawURLEncoding.DecodeString(f.src); err != nil {
+		if *f.dst, err = base64.RawURLEncoding.Strict().DecodeString(f.src); err != nil {
 			return d, fmt.Errorf("%w: base64url: %v", ErrClientData, err)
 		}
 	}
@@ -149,7 +149,7 @@ func (k Key) verify(challenge []byte, d decodedApproval) error {
 // SignCount returns the signature counter of an assertion. Many
 // passkeys that sync always give 0.
 func SignCount(a schema.CleanupApproval) (uint32, error) {
-	ad, err := base64.RawURLEncoding.DecodeString(a.AuthenticatorData)
+	ad, err := base64.RawURLEncoding.Strict().DecodeString(a.AuthenticatorData)
 	if err != nil || len(ad) < authDataMin {
 		return 0, ErrClientData
 	}

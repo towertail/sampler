@@ -369,7 +369,7 @@ The message is:
   "approvals":[{"credential_id":"…","authenticator_data":"…","client_data_json":"…","signature":"…"}]}}
 ```
 
-Each approval value is base64url with no padding: the raw WebAuthn assertion (`authenticatorData`, `clientDataJSON` and the DER `signature` of `navigator.credentials.get`).
+Each approval value is base64url with no padding (strict: unused bits are 0, so each value has one form): the raw WebAuthn assertion (`authenticatorData`, `clientDataJSON` and the DER `signature` of `navigator.credentials.get`).
 
 **Order hash.** `pkg/cleanup.OrderHash` is the SHA-256 of a list of netstrings, as the plan digest of §3.4: `towertail-cleanup-order-v1`, `v`, `id`, `plan_id`, `node_id`, `machine_id`, `issued_ts`, `expires_ts`, `nonce`, `plan_digest`, the item count, then each item sorted by `id` (byte order) in the item form of §3.4. The WebAuthn challenge is the 32 hash bytes. So `clientDataJSON.challenge` is the base64url (no padding) of the hash. `testdata/cleanup-order-v1.json` holds test vectors (input, bytes in hex, hash in hex, challenge). Each release has it as an asset.
 
@@ -380,20 +380,25 @@ Each approval value is base64url with no padding: the raw WebAuthn assertion (`a
 | `busy` | No other order runs. |
 | `unsupported_os` | The OS is macOS or Linux. |
 | `runs_as_root` | The effective uid is not 0. |
+| `bad_policy` | The home folder is known and absolute. Without it, the never list has no home entries. |
 | `cleanup_off`, `bad_policy` | The host file loads, is safe (§3.8) and has `enabled: true`. |
 | `unknown_key`, `bad_signature`, `too_few_approvers` | Each approval verifies (ES256) with a pinned key that has its credential id: `clientDataJSON.type` is `webauthn.get`, `challenge` is the order hash, `origin` is an origin of the key, `crossOrigin` is not true, `authenticatorData[0:32]` is SHA-256 of the RP ID of the key, the UP (0x01) and UV (0x04) flags are set, and the signature over `authenticatorData ‖ SHA-256(clientDataJSON)` verifies. Approvals of one key count as one. `min_approvers` different keys must sign. |
 | `wrong_host` | `node_id` is the `node_id` of the host file and `machine_id` is the machine id of the host. |
 | `expired` | `issued_ts` ≤ now + 2 min, now < `expires_ts`, and `expires_ts − issued_ts` ≤ 15 min. |
-| `replay`, `bad_signature` | The nonce is 16 bytes. The order id and the nonce were not used before (`cleanup.state.json`). The signature counter of each key is more than the last one, unless both are 0 (passkeys that sync give 0). A counter that does not go up is `bad_signature`. The sampler saves the state before it deletes. |
+| `replay`, `bad_signature` | The nonce is 16 bytes. The order id and the nonce were not used before (`cleanup.state.json`). The signature counter of each key is more than the last one, unless both are 0 (passkeys that sync give 0). The state keeps the counters by key fingerprint. A counter that does not go up is `bad_signature`. The sampler saves the state before it deletes. |
 | `not_allowed` | `v` is 1 and `id` is set. Each item id is unique. Each action is a known action and is in `actions` of the host file. Params are only the params of the action, in range. Only `delete_glob` has a glob, with no separator. Each delete item has a clean absolute path in an allow root, not on the never list, and a fingerprint. |
-| `too_large` | The sum of the item bytes is at most `max_bytes_per_order`. |
+| `too_large` | The sum of the item bytes is at most `max_bytes_per_order`. The sum cannot overflow. |
 
 Then the sampler runs the items in order. A delete item runs in an `os.Root` that is open at its allow root (symlinks resolved, and checked again against the never list), so no path can go out of the root. Before each delete:
 
 - No part of the path below the root is a symlink.
 - `dev`, `ino` and `kind` match the fingerprint, and the device is the device of the allow root.
 - A file item matches `size` and `mtime`. A folder item matches `mtime`, except for the cache and build output rules, whose folders change all the time.
+- The sampler opens the item (a folder item as an `os.Root`, a file item through its parent folder) and checks again that the open folder or file has the `dev` and `ino` of the fingerprint. So a parent folder that changes after the checks cannot move the delete to another inode.
+- The real path of the open allow root and of the open item (`F_GETPATH` on macOS, `/proc/self/fd` on Linux) is not on the never list.
 - The measured size is at most `bytes × 1.5 + 1 GB`.
+
+The delete does not use `RemoveAll`. The sampler walks the item itself and removes each entry through the open folder of that entry. It does not follow links. It does not go into an entry on another device (a mount point) or into a folder of the never list (for example a bind mount). Such an entry stays and the item is `failed` with the bytes that it freed.
 
 A changed item is `skipped` with the reason. An I/O error is `failed`. When the measured bytes pass what is left of `max_bytes_per_order`, that item and all next items are `skipped` with the reason `budget`. `delete_tree` of the allow root itself removes its contents and keeps the folder. A tool action runs a fixed argument list with an absolute binary path (`/usr/local/bin/docker`, `/opt/homebrew/bin/docker` or `/usr/bin/docker`), no shell, a 10 min limit and 64 KiB of output.
 
@@ -499,17 +504,17 @@ The sampler refuses a host file (`bad_policy`) when:
 - It has an unknown key, an unknown action, a fingerprint that is not the fingerprint of the key, a key that is not ECDSA P-256, an origin that is not `https` (`http` only for localhost), or no `max_bytes_per_order`.
 - An allow root is not absolute, or is on, above or (with its symlinks resolved) in the never list.
 
-**Never list.** The built-in never list wins over the file. On macOS and Linux it blocks `/`, the home folder and each folder above them, `/var`, `/tmp`, `/opt`, `/Users`, `/home`, `/Volumes`, `~/Library` (but not the folders below them), and all of `/System`, `/usr`, `/bin`, `/sbin`, `/etc`, `/private`, `/Library`, `/Applications`, `/boot`, `/proc`, `/sys`, `/root`, `/var/lib`, `~/Documents`, `~/Desktop`, `~/Pictures`, `~/Movies`, `~/Music`, `~/.ssh`, `~/.gnupg`, `~/.config`, `~/.towertail`, `~/Library/Keychains`, `~/Library/Mobile Documents`, the never paths of the scan rules, and each path with a `.git` part. `cleanup status` prints the full list.
+**Never list.** The built-in never list wins over the file. On macOS (and Windows) the sampler compares paths with case folding. On macOS it also refuses each path with a combining mark (not NFC), because APFS gives the NFC and NFD forms of a name the same file. For a path that is there, the sampler also compares the file identity (device and inode, after symlinks) of the path and the folders above it with the entries, so another spelling of a never path is blocked. An empty or relative home folder blocks each path. On macOS and Linux it blocks `/`, the home folder and each folder above them, `/var`, `/tmp`, `/opt`, `/Users`, `/home`, `/Volumes`, `~/Library` (but not the folders below them), and all of `/System`, `/usr`, `/bin`, `/sbin`, `/etc`, `/private`, `/Library`, `/Applications`, `/boot`, `/proc`, `/sys`, `/root`, `/var/lib`, `~/Documents`, `~/Desktop`, `~/Pictures`, `~/Movies`, `~/Music`, `~/.ssh`, `~/.gnupg`, `~/.config`, `~/.towertail`, `~/Library/Keychains`, `~/Library/Mobile Documents`, the never paths of the scan rules, and each path with a `.git` part. `cleanup status` prints the full list.
 
 | Command | Does |
 |---|---|
 | `init` | Writes the host file (mode 0600) when it is not there: `enabled: false` unless `--enable`, no keys, the allow roots of `--allow`, the delete actions unless `--action`. Refuses an allow root on the never list. |
-| `trust` | Uses the saved endpoint and token of `start`. Opens a pairing (`POST /v1/sampler/cleanup-trust`) and prints the code. Polls `GET /v1/sampler/cleanup-trust/{id}` every 2 s for 10 min. Shows the key name, the user and the fingerprint, and asks `Trust this key? Compare the fingerprint with the app. [y/N]`. On `y` it adds the key and sets `node_id`. `--yes` is refused in this mode. |
+| `trust` | Uses the saved endpoint and token of `start`. Opens a pairing (`POST /v1/sampler/cleanup-trust`) and prints the code. Polls `GET /v1/sampler/cleanup-trust/{id}` every 2 s for 10 min. Shows the key name, the user and the fingerprint, and asks `Trust this key? Compare the fingerprint with the app. [y/N]`. On `y` it adds the key and sets `node_id`. `--yes` is refused in this mode. A key name, user or node id with control characters (C0, C1, ESC, DEL, bidi controls or bad UTF-8) is refused with exit 1 and nothing changes. The code, the expiry and server errors are printed with these characters removed. |
 | `trust --key-file` | Local mode for the Mac app. No server. Reads the SPKI key (PEM, base64 or DER) from the file or stdin. `--yes` skips the question. `--node-id` sets `node_id`. |
 | `untrust` | Removes the key with the fingerprint. |
 | `status` | Prints the policy, the keys with fingerprints, the never list and the last 10 lines of `cleanup.log`. |
 
-The commands write the file through a temp file and refuse to write a bad file. Exit codes: 0 for success, 1 when the key is not trusted or not found or a pairing fails, 2 when the command runs as root, on Windows, with no host file, or with a bad host file or flag. A new host file needs a sampler restart.
+The commands write the file through a temp file and refuse to write a bad file. Exit codes: 0 for success, 1 when the key is not trusted or not found or a pairing fails, 2 when the command runs as root, on Windows, with no known absolute home folder, with no host file, or with a bad host file or flag. A new host file needs a sampler restart.
 
 ---
 
@@ -875,7 +880,7 @@ The build script iterates the seven triples, runs the Go build, and writes `<tri
 - **Agent detail contract test.** `pkg/schema` decodes `testdata/agent-detail-v1.json` with unknown fields disallowed, and checks that the fixture holds each key of `AgentDetail`. The kill tests use fake process tables and, on unix, a process tree that the test starts itself.
 - **Scan contract test.** `internal/scan` makes `testdata/scan-<os>.ndjson` from fake trees (`go test ./internal/scan -run TestGoldenFixtures -update`) and fails when a fixture is out of date. The `testdata/scan-incremental*.ndjson` fixtures are written by hand. `pkg/schema` decodes each line with unknown fields disallowed and checks that the fixtures hold each key of the scan types. The scan tests check the plan items of each rec: action, absolute path, fingerprint and bytes. The scan tests also run each `sh` command in bash and each `pwsh` command in PowerShell (when it is installed) with awkward folder names.
 - **Plan digest test.** `pkg/cleanup` checks each vector of `testdata/cleanup-digest-v1.json` (`go test ./pkg/cleanup -update` writes it again). The Mac app and the web app keep a copy and check the same vectors.
-- **Order hash test.** `pkg/cleanup` checks each vector of `testdata/cleanup-order-v1.json` the same way. The WebAuthn tests sign assertions with a key that the test makes (`pkg/cleanup/cleanuptest`). `internal/cleanup` runs signed orders on temp folders: each refusal code, symlink swaps, a new inode, the budget, and the host file modes.
+- **Order hash test.** `pkg/cleanup` checks each vector of `testdata/cleanup-order-v1.json` the same way. The WebAuthn tests sign assertions with a key that the test makes (`pkg/cleanup/cleanuptest`). `internal/cleanup` runs signed orders on temp folders: each refusal code, symlink swaps, a parent folder that changes after the checks, a new inode, the budget, an overflow of the item bytes, an entry on another device, and the host file modes. The never list tests check case folding, NFD names and file identity.
 - **Schema contract test** on the client side: decode the same fixture into the client `Sample` type and fail on unknown fields. Each sampler release ships `sample-v1.json`, `agent-detail-v1.json` and the `scan-<os>.ndjson` fixtures as assets for these tests.
 
 ---

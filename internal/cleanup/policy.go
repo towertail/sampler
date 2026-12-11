@@ -212,6 +212,9 @@ func (f File) Policy(home string, never NeverList) (Policy, error) {
 
 // Parse checks the approver and gives its key.
 func (a FileApprover) Parse() (cleanup.Key, error) {
+	if HasControl(a.Name) {
+		return cleanup.Key{}, errors.New("the key name has control characters")
+	}
 	spki, err := base64.StdEncoding.DecodeString(strings.TrimSpace(a.Key))
 	if err != nil {
 		return cleanup.Key{}, fmt.Errorf("key: %v", err)
@@ -219,7 +222,7 @@ func (a FileApprover) Parse() (cleanup.Key, error) {
 	if fp := cleanup.Fingerprint(spki); a.Fingerprint != fp {
 		return cleanup.Key{}, fmt.Errorf("the fingerprint %q is not the fingerprint of the key (%s)", a.Fingerprint, fp)
 	}
-	cred, err := base64.RawURLEncoding.DecodeString(a.CredentialID)
+	cred, err := base64.RawURLEncoding.Strict().DecodeString(a.CredentialID)
 	if err != nil || len(cred) == 0 {
 		return cleanup.Key{}, errors.New("credential_id must be base64url")
 	}

@@ -30,7 +30,7 @@ type State struct {
 	// Nonces and Orders map to the expiry in Unix seconds.
 	Nonces map[string]int64 `json:"nonces"`
 	Orders map[string]int64 `json:"orders"`
-	// Counters maps a credential id (base64url) to its last counter.
+	// Counters maps a key fingerprint to its last signature counter.
 	Counters map[string]uint32 `json:"counters"`
 }
 
@@ -84,15 +84,15 @@ func (s *State) Use(orderID, nonce string, expires int64, now time.Time, counter
 	if _, ok := s.Nonces[nonce]; ok {
 		return ErrReplay
 	}
-	for cred, n := range counters {
-		if last := s.Counters[cred]; (n != 0 || last != 0) && n <= last {
+	for fp, n := range counters {
+		if last := s.Counters[fp]; (n != 0 || last != 0) && n <= last {
 			return ErrCounter
 		}
 	}
 	s.Orders[orderID] = expires
 	s.Nonces[nonce] = expires
-	for cred, n := range counters {
-		s.Counters[cred] = n
+	for fp, n := range counters {
+		s.Counters[fp] = n
 	}
 	if err := s.save(); err != nil {
 		// The order does not run, so its nonce stays free.

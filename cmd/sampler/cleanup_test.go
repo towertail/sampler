@@ -127,6 +127,8 @@ type trustServer struct {
 	key   schema.CleanupTrustKey
 	polls int
 	start schema.CleanupTrustStart
+	// code and expires replace the default code and expiry.
+	code, expires string
 }
 
 func (s *trustServer) ServeHTTP(w http.ResponseWriter, r *http.Request) {
@@ -139,7 +141,11 @@ func (s *trustServer) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	switch {
 	case r.Method == http.MethodPost && r.URL.Path == "/v1/sampler/cleanup-trust":
 		_ = json.NewDecoder(r.Body).Decode(&s.start)
-		_ = json.NewEncoder(w).Encode(schema.CleanupTrustStartResponse{PairingID: "p1", Code: "K7QX9M", ExpiresTS: "2026-12-11T12:00:00Z"})
+		res := schema.CleanupTrustStartResponse{PairingID: "p1", Code: "K7QX9M", ExpiresTS: "2026-12-11T12:00:00Z"}
+		if s.code != "" {
+			res.Code, res.ExpiresTS = s.code, s.expires
+		}
+		_ = json.NewEncoder(w).Encode(res)
 	case r.Method == http.MethodGet && r.URL.Path == "/v1/sampler/cleanup-trust/p1":
 		s.polls++
 		if s.polls == 1 {
@@ -197,6 +203,96 @@ func TestCleanupTrustServer(t *testing.T) {
 				t.Errorf("start = %+v", srv.start)
 			}
 		})
+	}
+}
+
+// A server must not change the trust prompt with terminal codes.
+func TestCleanupTrustServerControlChars(t *testing.T) {
+	oldEvery := trustPollEvery
+	trustPollEvery = 5 * time.Millisecond
+	t.Cleanup(func() { trustPollEvery = oldEvery })
+	fake := "\n\x1b[2KFingerprint: SHA256:fake\x1b[8m"
+	cases := []struct {
+		name, keyName, user, code string
+		trusted                   bool
+	}{
+		{"newline and ESC in name", "MacBook" + fake, "fritz@example.com", "", false},
+		{"OSC in user", "MacBook", "fritz\x1b]0;x\x07@example.com", "", false},
+		{"C1 in name", "Mac\u009bBook", "fritz@example.com", "", false},
+		{"bidi in user", "MacBook", "fritz\u202e@example.com", "", false},
+		{"ESC in code and expiry", "MacBook", "fritz@example.com", "K7\x1b[2J\rQX9M", true},
+	}
+	for _, c := range cases {
+		t.Run(c.name, func(t *testing.T) {
+			_, h := cleanupEnvTest(t)
+			if code, out := runCleanup(t, "", "init", "--home", h.Dir); code != 0 {
+				t.Fatal(out)
+			}
+			a := cleanuptest.New("towertail.com", "https://app.towertail.com")
+			srv := &trustServer{key: schema.CleanupTrustKey{
+				Name: c.keyName, User: c.user, CredentialID: a.CredentialID(),
+				PublicKey: base64.StdEncoding.EncodeToString(a.SPKI()), RPID: "towertail.com",
+				Origins: []string{"https://app.towertail.com"}, NodeID: "node-9",
+			}, code: c.code, expires: "2026-12-11\x1b[1A\nT12:00:00Z"}
+			hs := httptest.NewServer(srv)
+			t.Cleanup(hs.Close)
+			if err := h.SaveConfig(daemon.StartConfig{Endpoint: hs.URL}); err != nil {
+				t.Fatal(err)
+			}
+			if err := h.SaveToken("tok"); err != nil {
+				t.Fatal(err)
+			}
+			code, out := runCleanup(t, "y\n", "trust", "--home", h.Dir, "--name", "host-a")
+			if strings.ContainsAny(out, "\x1b\x07\r\u009b\u202e") || strings.Contains(out, "SHA256:fake") {
+				t.Errorf("control characters or the fake line are in the output: %q", out)
+			}
+			f, err := cleanup.ReadFile(h.CleanupPath(), os.Geteuid())
+			if err != nil {
+				t.Fatal(err)
+			}
+			if !c.trusted {
+				if code != 1 || len(f.Approvers) != 0 || f.NodeID != "" {
+					t.Errorf("code %d, file = %+v", code, f)
+				}
+				return
+			}
+			if code != 0 || len(f.Approvers) != 1 || !strings.Contains(out, "Code: K7[2JQX9M\n") || !strings.Contains(out, "2026-12-11[1AT12:00:00Z") {
+				t.Errorf("code %d, out = %q", code, out)
+			}
+		})
+	}
+}
+
+func TestCleanupLocalNameControlChars(t *testing.T) {
+	userHome, h := cleanupEnvTest(t)
+	if code, out := runCleanup(t, "", "init", "--home", h.Dir); code != 0 {
+		t.Fatal(out)
+	}
+	a := cleanuptest.New("towertail.com", "https://app.towertail.com")
+	kf := filepath.Join(userHome, "key.txt")
+	if err := os.WriteFile(kf, []byte(base64.StdEncoding.EncodeToString(a.SPKI())), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	code, out := runCleanup(t, "", "trust", "--home", h.Dir, "--key-file", kf, "--credential-id", a.CredentialID(),
+		"--rp-id", "towertail.com", "--origin", "https://app.towertail.com", "--name", "a\x1b[2Kb", "--yes")
+	if code == 0 || strings.Contains(out, "\x1b") {
+		t.Errorf("code %d: %q", code, out)
+	}
+}
+
+func TestCleanupNoHome(t *testing.T) {
+	_, h := cleanupEnvTest(t)
+	for _, home := range []string{"", "rel/home"} {
+		cleanupUserHome = func() (string, error) { return home, nil }
+		for _, args := range [][]string{{"init"}, {"status"}} {
+			code, out := runCleanup(t, "", append(args, "--home", h.Dir)...)
+			if code != 2 || !strings.Contains(out, "home folder") {
+				t.Errorf("home %q, %v: code %d: %s", home, args, code, out)
+			}
+		}
+	}
+	if _, err := os.Stat(h.CleanupPath()); err == nil {
+		t.Error("init wrote the file with no home folder")
 	}
 }
 

@@ -1,6 +1,7 @@
 package cleanup
 
 import (
+	"bytes"
 	"context"
 	"encoding/base64"
 	"errors"
@@ -51,6 +52,9 @@ type Runner struct {
 	log   *Log
 	state *State
 	busy  sync.Mutex
+	// afterCheck runs between the fingerprint check and the open of an
+	// item. Tests use it to change the tree.
+	afterCheck func()
 }
 
 // NewRunner opens cleanup.log and cleanup.state.json.
@@ -153,6 +157,9 @@ func (r *Runner) Run(ctx context.Context, p schema.DiskCleanupPayload) schema.Cl
 	if r.cfg.Euid() == 0 {
 		return x.refuse(schema.RunsAsRoot, "cleanup does not run as root")
 	}
+	if r.cfg.UserHome == "" || !filepath.IsAbs(r.cfg.UserHome) {
+		return x.refuse(schema.BadPolicy, "the home folder is not known, so the never list is not complete")
+	}
 	pol, err := r.loadPolicy()
 	switch {
 	case errors.Is(err, ErrNoPolicy):
@@ -200,16 +207,26 @@ func (r *Runner) Run(ctx context.Context, p schema.DiskCleanupPayload) schema.Cl
 	if x.o.ID == "" {
 		return x.refuse(schema.NotAllowed, "the order has no id")
 	}
-	if n, err := base64.RawURLEncoding.DecodeString(x.o.Nonce); err != nil || len(n) != nonceBytes {
+	if n, err := base64.RawURLEncoding.Strict().DecodeString(x.o.Nonce); err != nil || len(n) != nonceBytes {
 		return x.refuse(schema.Replay, "the nonce is not 16 bytes of base64url")
 	}
+	// Counters are kept by key fingerprint, not by the text of the id.
 	counters := map[string]uint32{}
 	for _, a := range p.Approvals {
 		n, err := cleanup.SignCount(a)
 		if err != nil {
 			return x.refuse(schema.BadSignature, err.Error())
 		}
-		counters[a.CredentialID] = max(counters[a.CredentialID], n)
+		cred, err := base64.RawURLEncoding.Strict().DecodeString(a.CredentialID)
+		if err != nil {
+			return x.refuse(schema.BadSignature, "bad credential id")
+		}
+		i := slices.IndexFunc(pol.Keys, func(k cleanup.Key) bool { return bytes.Equal(k.CredentialID, cred) })
+		if i < 0 {
+			return x.refuse(schema.UnknownKey, cleanup.ErrUnknownKey.Error())
+		}
+		fp := pol.Keys[i].Fingerprint
+		counters[fp] = max(counters[fp], n)
 	}
 	switch err := r.state.Use(x.o.ID, x.o.Nonce, x.o.ExpiresTS, now, counters); {
 	case errors.Is(err, ErrReplay):
@@ -230,9 +247,11 @@ func (r *Runner) Run(ctx context.Context, p schema.DiskCleanupPayload) schema.Cl
 		if err := r.allowed(pol, it); err != nil {
 			return x.refuse(schema.NotAllowed, fmt.Sprintf("item %s: %v", it.ID, err))
 		}
-		if sum += it.Bytes; sum > pol.MaxBytesPerOrder {
+		// sum is at most the maximum, so the subtraction cannot overflow.
+		if it.Bytes > pol.MaxBytesPerOrder-sum {
 			return x.refuse(schema.TooLarge, fmt.Sprintf("the order is more than max_bytes_per_order (%d bytes)", pol.MaxBytesPerOrder))
 		}
+		sum += it.Bytes
 	}
 
 	if err := x.write(LogEntry{Event: EventAccepted, Approvers: x.approvers}); err != nil {
@@ -324,7 +343,18 @@ func skipped(id, reason string) schema.CleanupItemResult {
 }
 
 func failed(id string, err error) schema.CleanupItemResult {
-	return schema.CleanupItemResult{ID: id, State: schema.CleanupItemFailed, Reason: err.Error()}
+	return schema.CleanupItemResult{ID: id, State: schema.CleanupItemFailed, Reason: shortReason(err.Error())}
+}
+
+// maxReason is the longest reason of an item.
+const maxReason = 500
+
+func shortReason(s string) string {
+	s = strings.ReplaceAll(s, "\n", "; ")
+	if len(s) > maxReason {
+		s = s[:maxReason] + "…"
+	}
+	return s
 }
 
 // runItem runs one checked item. budget is the bytes left of
@@ -368,11 +398,31 @@ func (r *Runner) runItem(ctx context.Context, pol Policy, it schema.CleanupItem,
 	}
 	rel = filepath.ToSlash(rel)
 
-	if err := checkItem(root, rootDev, rel, it, cacheKind(r.cfg.GOOS, it.ID)); err != nil {
-		return skipped(it.ID, err.Error())
+	if rp, err := fdPath(root); err != nil || r.never.Blocks(rp) {
+		return skipped(it.ID, "the real path of the allow root is on the never list, or it is not known")
 	}
+	if err := checkItem(root, rootDev, rel, it, cacheKind(r.cfg.GOOS, it.ID)); err != nil {
+		return skipped(it.ID, shortReason(err.Error()))
+	}
+	if r.afterCheck != nil {
+		r.afterCheck()
+	}
+	dir, name, err := openItem(root, rel, it)
+	if err != nil {
+		return skipped(it.ID, shortReason(err.Error()))
+	}
+	defer dir.Close()
+	rp, err := fdPath(dir)
+	if err == nil && name != "" {
+		rp = filepath.Join(rp, name)
+	}
+	if err != nil || r.never.Blocks(rp) {
+		return skipped(it.ID, "the real path of the item is on the never list, or it is not known")
+	}
+
+	w := devWalk{dev: rootDev, never: r.never.ids()}
 	now := r.cfg.Now()
-	n, err := measure(root, rel, it, now, maxFolderBytes(it.Bytes))
+	n, err := measure(w, dir, name, it, now, maxFolderBytes(it.Bytes))
 	switch {
 	case errors.Is(err, ErrTooBig):
 		return skipped(it.ID, fmt.Sprintf("%v: more than %d bytes (the order has %d)", ErrChanged, maxFolderBytes(it.Bytes), it.Bytes))
@@ -382,13 +432,12 @@ func (r *Runner) runItem(ctx context.Context, pol Policy, it schema.CleanupItem,
 	if n > *budget {
 		return skipped(it.ID, "budget")
 	}
-	if err := deleteItem(root, rel, it, now); err != nil {
-		after, _ := measure(root, rel, it, now, maxFolderBytes(it.Bytes))
-		*budget -= max(n-after, 0)
+	freed, err := deleteItem(w, root, rel, dir, name, it, now)
+	*budget -= freed
+	if err != nil {
 		res := failed(it.ID, err)
-		res.FreedBytes = max(n-after, 0)
+		res.FreedBytes = freed
 		return res
 	}
-	*budget -= n
-	return schema.CleanupItemResult{ID: it.ID, State: schema.CleanupItemDeleted, FreedBytes: n}
+	return schema.CleanupItemResult{ID: it.ID, State: schema.CleanupItemDeleted, FreedBytes: freed}
 }

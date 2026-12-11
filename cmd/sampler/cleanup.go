@@ -10,6 +10,7 @@ import (
 	"fmt"
 	"io"
 	"os"
+	"path/filepath"
 	"runtime"
 	"slices"
 	"strings"
@@ -102,8 +103,8 @@ func cleanupEnv(c *cli.Command) (daemon.Home, string, cleanup.NeverList, error) 
 		return daemon.Home{}, "", cleanup.NeverList{}, err
 	}
 	userHome, err := cleanupUserHome()
-	if err != nil {
-		return daemon.Home{}, "", cleanup.NeverList{}, err
+	if err != nil || userHome == "" || !filepath.IsAbs(userHome) {
+		return daemon.Home{}, "", cleanup.NeverList{}, &exitError{code: 2, msg: "the home folder is not known: set HOME to an absolute path"}
 	}
 	return daemon.NewHome(c.String("home")), userHome, cleanupNever(cleanupGOOS, userHome), nil
 }
@@ -179,8 +180,12 @@ func runCleanupTrust(ctx context.Context, c *cli.Command, in io.Reader, stdout i
 	if err != nil {
 		return err
 	}
+	// A server can put terminal codes in these texts to change the prompt.
+	if cleanup.HasControl(a.Name) || cleanup.HasControl(user) || cleanup.HasControl(nodeID) {
+		return &exitError{code: 1, msg: "the key name, user or node id has control characters: not trusted"}
+	}
 	if _, err := a.Parse(); err != nil {
-		return &exitError{code: 2, msg: "bad key: " + err.Error()}
+		return &exitError{code: 2, msg: "bad key: " + cleanup.SafeText(err.Error())}
 	}
 
 	fmt.Fprintf(stdout, "Key:         %s\n", a.Name)
@@ -189,7 +194,7 @@ func runCleanupTrust(ctx context.Context, c *cli.Command, in io.Reader, stdout i
 	}
 	fmt.Fprintf(stdout, "Fingerprint: %s\n", a.Fingerprint)
 	if nodeID != "" && f.NodeID != "" && nodeID != f.NodeID {
-		fmt.Fprintf(stdout, "The node id changes from %s to %s.\n", f.NodeID, nodeID)
+		fmt.Fprintf(stdout, "The node id changes from %s to %s.\n", cleanup.SafeText(f.NodeID), nodeID)
 	}
 	if !c.Bool("yes") {
 		fmt.Fprint(stdout, "Trust this key? Compare the fingerprint with the app. [y/N] ")
@@ -289,7 +294,7 @@ func pairKey(ctx context.Context, c *cli.Command, h daemon.Home, stdout io.Write
 	if err != nil {
 		return schema.CleanupTrustKey{}, err
 	}
-	fmt.Fprintf(stdout, "Code: %s\nEnter the code in the Towertail app (approver keys, trust a host). It expires at %s.\n", start.Code, start.ExpiresTS)
+	fmt.Fprintf(stdout, "Code: %s\nEnter the code in the Towertail app (approver keys, trust a host). It expires at %s.\n", cleanup.SafeText(start.Code), cleanup.SafeText(start.ExpiresTS))
 	ctx, cancel := context.WithTimeout(ctx, trustPollFor)
 	defer cancel()
 	t := time.NewTicker(trustPollEvery)
@@ -359,7 +364,7 @@ func runCleanupStatus(_ context.Context, c *cli.Command, stdout io.Writer) error
 		fmt.Fprintf(stdout, "Error: %v\n", err)
 		return &exitError{code: 2, msg: "bad cleanup.yaml"}
 	}
-	fmt.Fprintf(stdout, "Enabled: %v\nNode: %s\nMin approvers: %d\nMax bytes per order: %d\n", pol.Enabled, pol.NodeID, pol.MinApprovers, pol.MaxBytesPerOrder)
+	fmt.Fprintf(stdout, "Enabled: %v\nNode: %s\nMin approvers: %d\nMax bytes per order: %d\n", pol.Enabled, cleanup.SafeText(pol.NodeID), pol.MinApprovers, pol.MaxBytesPerOrder)
 	fmt.Fprintf(stdout, "Allow:\n")
 	for _, a := range pol.Allow {
 		fmt.Fprintf(stdout, "  %s\n", a)
