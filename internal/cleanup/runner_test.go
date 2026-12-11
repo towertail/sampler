@@ -1,0 +1,565 @@
+package cleanup
+
+import (
+	"context"
+	"encoding/json"
+	"os"
+	"path/filepath"
+	"strings"
+	"testing"
+	"time"
+
+	"github.com/towertail/sampler/pkg/cleanup"
+	"github.com/towertail/sampler/pkg/cleanup/cleanuptest"
+	"github.com/towertail/sampler/pkg/schema"
+)
+
+func TestRunnerRefusals(t *testing.T) {
+	type tc struct {
+		name string
+		code string
+		// setup changes the host and gives the payload.
+		setup func(h *host, target string) schema.DiskCleanupPayload
+	}
+	signed := func(h *host, target string) schema.DiskCleanupPayload {
+		return h.sign(h.order(h.item("npm-cache/1", schema.ActionDeleteTree, target)))
+	}
+	cases := []tc{
+		{"runs as root", schema.RunsAsRoot, func(h *host, p string) schema.DiskCleanupPayload { h.euid = 0; return signed(h, p) }},
+		{"windows", schema.UnsupportedOS, func(h *host, p string) schema.DiskCleanupPayload { h.r.cfg.GOOS = "windows"; return signed(h, p) }},
+		{"no host file", schema.CleanupOff, func(h *host, p string) schema.DiskCleanupPayload {
+			must(t, os.Remove(h.th.CleanupPath()))
+			return signed(h, p)
+		}},
+		{"enabled false", schema.CleanupOff, func(h *host, p string) schema.DiskCleanupPayload {
+			h.file.Enabled = false
+			h.writeFile()
+			return signed(h, p)
+		}},
+		{"host file mode 0644", schema.BadPolicy, func(h *host, p string) schema.DiskCleanupPayload {
+			must(t, os.Chmod(h.th.CleanupPath(), 0o644))
+			return signed(h, p)
+		}},
+		{"forged: items changed after signing", schema.BadSignature, func(h *host, p string) schema.DiskCleanupPayload {
+			pl := signed(h, p)
+			pl.Order.Items[0].Path = h.home
+			return pl
+		}},
+		{"forged: no user verification", schema.BadSignature, func(h *host, p string) schema.DiskCleanupPayload {
+			h.auth.Flags = 0x01
+			return signed(h, p)
+		}},
+		{"forged: other origin", schema.BadSignature, func(h *host, p string) schema.DiskCleanupPayload {
+			h.auth.Origin = "https://evil.example"
+			return signed(h, p)
+		}},
+		{"no approvals", schema.TooFewApprovers, func(h *host, p string) schema.DiskCleanupPayload {
+			pl := signed(h, p)
+			pl.Approvals = nil
+			return pl
+		}},
+		{"unknown key", schema.UnknownKey, func(h *host, p string) schema.DiskCleanupPayload {
+			o := h.order(h.item("npm-cache/1", schema.ActionDeleteTree, p))
+			hash := cleanup.OrderHash(o)
+			return schema.DiskCleanupPayload{Order: o, Approvals: []schema.CleanupApproval{cleanuptest.New(testRP, testOrigin).Sign(hash[:])}}
+		}},
+		{"min approvers 2", schema.TooFewApprovers, func(h *host, p string) schema.DiskCleanupPayload {
+			h.file.Approvers = append(h.file.Approvers, approverOf(cleanuptest.New(testRP, testOrigin), "second"))
+			h.file.MinApprovers = 2
+			h.writeFile()
+			return signed(h, p)
+		}},
+		{"wrong node", schema.WrongHost, func(h *host, p string) schema.DiskCleanupPayload {
+			o := h.order(h.item("npm-cache/1", schema.ActionDeleteTree, p))
+			o.NodeID = "other-node"
+			return h.sign(o)
+		}},
+		{"wrong machine", schema.WrongHost, func(h *host, p string) schema.DiskCleanupPayload {
+			o := h.order(h.item("npm-cache/1", schema.ActionDeleteTree, p))
+			o.MachineID = "other-machine"
+			return h.sign(o)
+		}},
+		{"no node id in host file", schema.WrongHost, func(h *host, p string) schema.DiskCleanupPayload {
+			h.file.NodeID = ""
+			h.writeFile()
+			o := h.order(h.item("npm-cache/1", schema.ActionDeleteTree, p))
+			o.NodeID = ""
+			return h.sign(o)
+		}},
+		{"expired", schema.Expired, func(h *host, p string) schema.DiskCleanupPayload {
+			pl := signed(h, p)
+			h.now = h.now.Add(15 * time.Minute)
+			return pl
+		}},
+		{"longer than 15 minutes", schema.Expired, func(h *host, p string) schema.DiskCleanupPayload {
+			o := h.order(h.item("npm-cache/1", schema.ActionDeleteTree, p))
+			o.ExpiresTS = o.IssuedTS + int64(16*time.Minute/time.Second)
+			return h.sign(o)
+		}},
+		{"from the future", schema.Expired, func(h *host, p string) schema.DiskCleanupPayload {
+			o := h.order(h.item("npm-cache/1", schema.ActionDeleteTree, p))
+			o.IssuedTS += 600
+			o.ExpiresTS += 600
+			return h.sign(o)
+		}},
+		{"short nonce", schema.Replay, func(h *host, p string) schema.DiskCleanupPayload {
+			o := h.order(h.item("npm-cache/1", schema.ActionDeleteTree, p))
+			o.Nonce = "AAAA"
+			return h.sign(o)
+		}},
+		{"replay", schema.Replay, func(h *host, p string) schema.DiskCleanupPayload {
+			pl := signed(h, p)
+			// The first run uses the order on another folder of the same name.
+			o := pl.Order
+			o.Items = nil
+			first := h.sign(o)
+			first.Order.ID = o.ID
+			if rep := h.run(first); rep.State != schema.CleanupDone {
+				t.Fatalf("first run: %+v", rep)
+			}
+			o2 := pl.Order
+			o2.Nonce = o.Nonce
+			o2.ID = "another-id"
+			return h.sign(o2)
+		}},
+		{"same payload two times", schema.Replay, func(h *host, p string) schema.DiskCleanupPayload {
+			pl := h.sign(h.order())
+			if rep := h.run(pl); rep.State != schema.CleanupDone {
+				t.Fatalf("first run: %+v", rep)
+			}
+			return pl
+		}},
+		{"counter goes back", schema.BadSignature, func(h *host, p string) schema.DiskCleanupPayload {
+			h.auth.Counter = 10
+			if rep := h.run(h.sign(h.order())); rep.State != schema.CleanupDone {
+				t.Fatalf("first run: %+v", rep)
+			}
+			h.auth.Counter = 10
+			return signed(h, p)
+		}},
+		{"path outside allow roots", schema.NotAllowed, func(h *host, _ string) schema.DiskCleanupPayload {
+			out := filepath.Join(h.home, "outside")
+			must(t, os.MkdirAll(out, 0o700))
+			return h.sign(h.order(h.item("npm-cache/1", schema.ActionDeleteTree, out)))
+		}},
+		{"path with dot dot", schema.NotAllowed, func(h *host, p string) schema.DiskCleanupPayload {
+			it := h.item("npm-cache/1", schema.ActionDeleteTree, p)
+			it.Path = h.allow + "/../outside"
+			return h.sign(h.order(it))
+		}},
+		{"path on never list", schema.NotAllowed, func(h *host, _ string) schema.DiskCleanupPayload {
+			g := h.dir("repo/.git", 10)
+			return h.sign(h.order(h.item("npm-cache/1", schema.ActionDeleteTree, g)))
+		}},
+		{"action not known", schema.NotAllowed, func(h *host, p string) schema.DiskCleanupPayload {
+			it := h.item("npm-cache/1", "sh -c 'rm -rf ~'", p)
+			return h.sign(h.order(it))
+		}},
+		{"action not in host file", schema.NotAllowed, func(h *host, p string) schema.DiskCleanupPayload {
+			h.file.Actions = []string{schema.ActionDeleteGlob}
+			h.writeFile()
+			return signed(h, p)
+		}},
+		{"unknown param", schema.NotAllowed, func(h *host, p string) schema.DiskCleanupPayload {
+			it := h.item("npm-cache/1", schema.ActionDeleteTree, p)
+			it.Params = map[string]int64{"until_hours": 1}
+			return h.sign(h.order(it))
+		}},
+		{"glob with separator", schema.NotAllowed, func(h *host, p string) schema.DiskCleanupPayload {
+			it := h.item("npm-cache/1", schema.ActionDeleteGlob, p)
+			it.Glob = "../*"
+			return h.sign(h.order(it))
+		}},
+		{"no fingerprint", schema.NotAllowed, func(h *host, p string) schema.DiskCleanupPayload {
+			it := h.item("npm-cache/1", schema.ActionDeleteTree, p)
+			it.FP = schema.Fingerprint{}
+			return h.sign(h.order(it))
+		}},
+		{"too large", schema.TooLarge, func(h *host, p string) schema.DiskCleanupPayload {
+			h.file.MaxBytesPerOrder = "1MB"
+			h.writeFile()
+			it := h.item("npm-cache/1", schema.ActionDeleteTree, p)
+			it.Bytes = 2_000_000
+			return h.sign(h.order(it))
+		}},
+	}
+	for _, c := range cases {
+		t.Run(c.name, func(t *testing.T) {
+			h := newHost(t)
+			target := h.dir("npm", 1000)
+			pl := c.setup(h, target)
+			before := h.logCount()
+			rep := h.run(pl)
+			if rep.State != schema.CleanupRefused || rep.Code != c.code {
+				t.Fatalf("report = %+v, want refused %s", rep, c.code)
+			}
+			if !exists(filepath.Join(target, "data.bin")) {
+				t.Error("a refused order deleted the file")
+			}
+			if n := h.logCount() - before; n != 1 {
+				t.Errorf("%d log lines, want 1", n)
+			}
+			var e LogEntry
+			lines := h.logLines()
+			must(t, json.Unmarshal([]byte(lines[len(lines)-1]), &e))
+			if e.Event != EventRefused || e.Code != c.code || e.Reason == "" || e.OrderID != pl.Order.ID {
+				t.Errorf("log = %+v", e)
+			}
+		})
+	}
+}
+
+func TestRunnerDeletesTree(t *testing.T) {
+	h := newHost(t)
+	a := h.dir("npm", 100_000)
+	b := h.dir("pip", 50_000)
+	pl := h.sign(h.order(h.item("npm-cache/1", schema.ActionDeleteTree, a), h.item("pip-cache/1", schema.ActionDeleteTree, b)))
+	rep := h.run(pl)
+	if rep.State != schema.CleanupDone || len(rep.Items) != 2 {
+		t.Fatalf("report = %+v", rep)
+	}
+	for _, r := range rep.Items {
+		if r.State != schema.CleanupItemDeleted || r.FreedBytes < 50_000 {
+			t.Errorf("item = %+v", r)
+		}
+	}
+	if exists(a) || exists(b) || !exists(h.allow) {
+		t.Error("the folders are still there, or the allow root is gone")
+	}
+	if rep.FreedBytes < 150_000 || len(rep.Approvers) != 1 || rep.Approvers[0] != cleanup.Fingerprint(h.auth.SPKI()) {
+		t.Errorf("report = %+v", rep)
+	}
+	var events []string
+	for _, l := range h.logLines() {
+		var e LogEntry
+		must(t, json.Unmarshal([]byte(l), &e))
+		events = append(events, e.Event)
+	}
+	if strings.Join(events, ",") != "accepted,item,item,done" {
+		t.Errorf("log events = %v", events)
+	}
+}
+
+func TestRunnerAllowRootItself(t *testing.T) {
+	h := newHost(t)
+	h.dir("x", 100)
+	pl := h.sign(h.order(h.item("npm-cache/1", schema.ActionDeleteTree, h.allow)))
+	rep := h.run(pl)
+	if rep.Items[0].State != schema.CleanupItemDeleted || exists(filepath.Join(h.allow, "x")) || !exists(h.allow) {
+		t.Errorf("report = %+v", rep)
+	}
+}
+
+func TestRunnerSkipsSwappedLink(t *testing.T) {
+	h := newHost(t)
+	a := h.dir("npm", 100)
+	b := h.dir("pip", 100)
+	outside := filepath.Join(h.home, "precious")
+	must(t, os.MkdirAll(outside, 0o700))
+	must(t, os.WriteFile(filepath.Join(outside, "keep"), []byte("x"), 0o600))
+	pl := h.sign(h.order(h.item("npm-cache/1", schema.ActionDeleteTree, a), h.item("pip-cache/1", schema.ActionDeleteTree, b)))
+	// After the scan, the folder becomes a link to a folder outside.
+	must(t, os.RemoveAll(a))
+	must(t, os.Symlink(outside, a))
+	rep := h.run(pl)
+	if rep.Items[0].State != schema.CleanupItemSkipped || rep.Items[1].State != schema.CleanupItemDeleted {
+		t.Fatalf("report = %+v", rep)
+	}
+	if !exists(filepath.Join(outside, "keep")) || exists(b) {
+		t.Error("the target outside is gone, or the other item stays")
+	}
+}
+
+func TestRunnerSkipsLinkInPath(t *testing.T) {
+	h := newHost(t)
+	inner := h.dir("real/npm", 100)
+	outside := filepath.Join(h.home, "precious")
+	must(t, os.MkdirAll(filepath.Join(outside, "npm"), 0o700))
+	must(t, os.WriteFile(filepath.Join(outside, "npm", "keep"), []byte("x"), 0o600))
+	it := h.item("npm-cache/1", schema.ActionDeleteTree, inner)
+	// The parent becomes a link to outside, and the inode is copied from
+	// the target, so only the link check stops it.
+	must(t, os.RemoveAll(filepath.Join(h.allow, "real")))
+	must(t, os.Symlink(outside, filepath.Join(h.allow, "real")))
+	it.FP = fpOf(t, filepath.Join(outside, "npm"))
+	rep := h.run(h.sign(h.order(it)))
+	if rep.Items[0].State != schema.CleanupItemSkipped || !exists(filepath.Join(outside, "npm", "keep")) {
+		t.Errorf("report = %+v", rep)
+	}
+}
+
+func TestRunnerSkipsChangedInode(t *testing.T) {
+	h := newHost(t)
+	a := h.dir("npm", 100)
+	pl := h.sign(h.order(h.item("npm-cache/1", schema.ActionDeleteTree, a)))
+	must(t, os.RemoveAll(a))
+	// A new folder with the same name has a new inode. Keep the old one
+	// open so the inode is not used again.
+	must(t, os.MkdirAll(filepath.Join(h.home, "hold"), 0o700))
+	h.dir("npm", 100)
+	rep := h.run(pl)
+	if rep.Items[0].State != schema.CleanupItemSkipped || !strings.Contains(rep.Items[0].Reason, "inode") || !exists(a) {
+		t.Errorf("report = %+v", rep)
+	}
+}
+
+func TestRunnerFolderMtime(t *testing.T) {
+	h := newHost(t)
+	cache := h.dir("npm", 100)
+	arch := h.dir("releases", 100)
+	pl := h.sign(h.order(h.item("npm-cache/1", schema.ActionDeleteTree, cache), h.item("old-releases/1", schema.ActionDeleteTree, arch)))
+	old := time.Now().Add(-time.Hour)
+	must(t, os.Chtimes(cache, old, old))
+	must(t, os.Chtimes(arch, old, old))
+	rep := h.run(pl)
+	if rep.Items[0].State != schema.CleanupItemDeleted {
+		t.Errorf("cache item: %+v", rep.Items[0])
+	}
+	if rep.Items[1].State != schema.CleanupItemSkipped || !strings.Contains(rep.Items[1].Reason, "mtime") || !exists(arch) {
+		t.Errorf("archive item: %+v", rep.Items[1])
+	}
+}
+
+func TestRunnerFileItem(t *testing.T) {
+	h := newHost(t)
+	d := h.dir("dl", 0)
+	f := filepath.Join(d, "a.dmg")
+	must(t, os.WriteFile(f, []byte("12345"), 0o600))
+	g := filepath.Join(d, "b.dmg")
+	must(t, os.WriteFile(g, []byte("12345"), 0o600))
+	pl := h.sign(h.order(h.item("installers/1", schema.ActionDeleteTree, f), h.item("installers/2", schema.ActionDeleteTree, g)))
+	must(t, os.WriteFile(g, []byte("123456"), 0o600))
+	rep := h.run(pl)
+	if rep.Items[0].State != schema.CleanupItemDeleted || exists(f) {
+		t.Errorf("same file: %+v", rep.Items[0])
+	}
+	if rep.Items[1].State != schema.CleanupItemSkipped || !strings.Contains(rep.Items[1].Reason, "size") || !exists(g) {
+		t.Errorf("changed file: %+v", rep.Items[1])
+	}
+}
+
+func TestRunnerSizeBound(t *testing.T) {
+	h := newHost(t)
+	a := h.dir("npm", 100_000)
+	it := h.item("npm-cache/1", schema.ActionDeleteTree, a)
+	it.Bytes = 0
+	// 0 × 1.5 + 1 GB is the limit; lower the slack to test the bound.
+	if maxFolderBytes(1000) != 1000+500+sizeSlack {
+		t.Fatalf("bound = %d", maxFolderBytes(1000))
+	}
+	root, err := os.OpenRoot(h.allow)
+	must(t, err)
+	defer root.Close()
+	if _, err := treeBytes(root, "npm", 50_000); err != ErrTooBig {
+		t.Errorf("err = %v, want ErrTooBig", err)
+	}
+	if n, err := treeBytes(root, "npm", 1<<30); err != nil || n < 100_000 {
+		t.Errorf("n = %d, %v", n, err)
+	}
+}
+
+func TestRunnerBudget(t *testing.T) {
+	h := newHost(t)
+	h.file.MaxBytesPerOrder = "1MB"
+	h.writeFile()
+	a := h.dir("a", 600_000)
+	b := h.dir("b", 600_000)
+	c := h.dir("c", 10)
+	mk := func(id, p string) schema.CleanupItem {
+		it := h.item(id, schema.ActionDeleteTree, p)
+		it.Bytes = 1
+		return it
+	}
+	rep := h.run(h.sign(h.order(mk("npm-cache/1", a), mk("npm-cache/2", b), mk("npm-cache/3", c))))
+	if rep.State != schema.CleanupDone {
+		t.Fatalf("report = %+v", rep)
+	}
+	if rep.Items[0].State != schema.CleanupItemDeleted || rep.Items[1].Reason != "budget" || rep.Items[2].Reason != "budget" {
+		t.Errorf("items = %+v", rep.Items)
+	}
+	if exists(a) || !exists(b) || !exists(c) {
+		t.Error("budget did not stop the next items")
+	}
+}
+
+func TestRunnerToolAction(t *testing.T) {
+	h := newHost(t)
+	it := schema.CleanupItem{ID: "docker-images/1", Action: schema.ActionDockerPruneImages, Path: "/var/lib/docker", Bytes: 1000, Params: map[string]int64{schema.ParamUntilHours: 168}}
+	rep := h.run(h.sign(h.order(it)))
+	if rep.State != schema.CleanupDone || rep.Items[0].State != schema.CleanupItemDeleted || len(h.tools.calls) != 1 || h.tools.calls[0] != schema.ActionDockerPruneImages {
+		t.Errorf("report = %+v, calls = %v", rep, h.tools.calls)
+	}
+}
+
+func TestRunnerBusy(t *testing.T) {
+	h := newHost(t)
+	h.r.busy.Lock()
+	rep := h.run(h.sign(h.order()))
+	h.r.busy.Unlock()
+	if rep.Code != schema.Busy || h.logCount() != 1 {
+		t.Errorf("report = %+v", rep)
+	}
+}
+
+func TestDeleteContentsKeepsFolder(t *testing.T) {
+	h := newHost(t)
+	d := h.dir("tmp", 100)
+	h.dir("tmp/sub", 100)
+	rep := h.run(h.sign(h.order(h.item("npm-cache/1", schema.ActionDeleteContents, d))))
+	ents, _ := os.ReadDir(d)
+	if rep.Items[0].State != schema.CleanupItemDeleted || !exists(d) || len(ents) != 0 {
+		t.Errorf("report = %+v, entries = %v", rep, ents)
+	}
+}
+
+func TestDeleteGlobOnlyMatches(t *testing.T) {
+	h := newHost(t)
+	d := h.dir("dl", 0)
+	for _, n := range []string{"a.dmg", "b.dmg", "c.txt"} {
+		must(t, os.WriteFile(filepath.Join(d, n), []byte("x"), 0o600))
+	}
+	must(t, os.MkdirAll(filepath.Join(d, "d.dmg"), 0o700))
+	outside := filepath.Join(h.home, "e.dmg")
+	must(t, os.WriteFile(outside, []byte("x"), 0o600))
+	must(t, os.Symlink(outside, filepath.Join(d, "e.dmg")))
+	it := h.item("installers/1", schema.ActionDeleteGlob, d)
+	it.Glob = "*.dmg"
+	rep := h.run(h.sign(h.order(it)))
+	if rep.Items[0].State != schema.CleanupItemDeleted {
+		t.Fatalf("report = %+v", rep)
+	}
+	for n, want := range map[string]bool{"a.dmg": false, "b.dmg": false, "c.txt": true, "d.dmg": true, "e.dmg": true} {
+		if exists(filepath.Join(d, n)) != want {
+			t.Errorf("%s exists = %v, want %v", n, !want, want)
+		}
+	}
+	if !exists(outside) {
+		t.Error("the link target is gone")
+	}
+}
+
+func TestGoCacheTrimAge(t *testing.T) {
+	h := newHost(t)
+	d := h.dir("go-build", 0)
+	h.dir("go-build/ab", 0)
+	oldF, newF := filepath.Join(d, "ab", "old-d"), filepath.Join(d, "ab", "new-d")
+	must(t, os.WriteFile(oldF, []byte("x"), 0o600))
+	must(t, os.WriteFile(newF, []byte("x"), 0o600))
+	old := h.now.Add(-10 * 24 * time.Hour)
+	must(t, os.Chtimes(oldF, old, old))
+	recent := h.now.Add(-time.Hour)
+	must(t, os.Chtimes(newF, recent, recent))
+	it := h.item("go-build-cache/1", schema.ActionGoCacheTrim, d)
+	it.Params = map[string]int64{schema.ParamUnusedDays: 7}
+	rep := h.run(h.sign(h.order(it)))
+	if rep.Items[0].State != schema.CleanupItemDeleted || exists(oldF) || !exists(newF) {
+		t.Errorf("report = %+v", rep)
+	}
+}
+
+func TestExecToolsNoShell(t *testing.T) {
+	bin := filepath.Join(t.TempDir(), "docker")
+	must(t, os.WriteFile(bin, []byte("#!/bin/sh\n"), 0o700))
+	var got []string
+	tools := &execTools{paths: []string{"/no/such/docker", bin}, timeout: time.Minute, exec: func(_ context.Context, b string, args []string) (string, error) {
+		got = append([]string{b}, args...)
+		return "", nil
+	}}
+	cases := map[string]string{
+		schema.ActionDockerPruneImages:  bin + " image prune -a -f --filter until=168h",
+		schema.ActionDockerBuilderPrune: bin + " builder prune -f --filter until=24h",
+	}
+	params := map[string]map[string]int64{schema.ActionDockerBuilderPrune: {schema.ParamUntilHours: 24}}
+	for action, want := range cases {
+		if _, err := tools.Run(context.Background(), action, params[action]); err != nil {
+			t.Fatal(err)
+		}
+		if strings.Join(got, " ") != want {
+			t.Errorf("%s: argv %q, want %q", action, got, want)
+		}
+	}
+	for _, a := range []string{schema.ActionDeleteTree, "sh", "docker_prune_images; rm -rf /"} {
+		if _, err := tools.Run(context.Background(), a, nil); err != ErrNoTool {
+			t.Errorf("%s: err = %v, want ErrNoTool", a, err)
+		}
+	}
+	if _, err := tools.Run(context.Background(), schema.ActionDockerPruneImages, map[string]int64{schema.ParamUntilHours: -1}); err == nil {
+		t.Error("a negative param runs")
+	}
+	none := &execTools{paths: []string{"/no/such/docker"}, exec: tools.exec}
+	if _, err := none.Run(context.Background(), schema.ActionDockerPruneImages, nil); err == nil || !strings.Contains(err.Error(), ErrNoTool.Error()) {
+		t.Errorf("no binary: err = %v", err)
+	}
+}
+
+func TestStateReplay(t *testing.T) {
+	p := filepath.Join(t.TempDir(), "state.json")
+	s, err := LoadState(p)
+	must(t, err)
+	now := time.Unix(1790000000, 0)
+	must(t, s.Use("o1", "n1", now.Unix()+900, now, nil))
+	if err := s.Use("o2", "n1", now.Unix()+900, now, nil); err != ErrReplay {
+		t.Errorf("same nonce: %v", err)
+	}
+	if err := s.Use("o1", "n2", now.Unix()+900, now, nil); err != ErrReplay {
+		t.Errorf("same order: %v", err)
+	}
+	// The file keeps the nonce for a new runner.
+	s2, err := LoadState(p)
+	must(t, err)
+	if err := s2.Use("o3", "n1", now.Unix()+900, now, nil); err != ErrReplay {
+		t.Errorf("after reload: %v", err)
+	}
+	// Past its expiry and the keep time, an entry is dropped.
+	later := now.Add(keepUsed + time.Hour)
+	must(t, s2.Use("o4", "n4", later.Unix()+900, later, nil))
+	if _, ok := s2.Nonces["n1"]; ok {
+		t.Error("an old nonce is still there")
+	}
+	// Counters must go up, unless both are 0.
+	must(t, s2.Use("o5", "n5", later.Unix()+900, later, map[string]uint32{"k": 0}))
+	must(t, s2.Use("o6", "n6", later.Unix()+900, later, map[string]uint32{"k": 5}))
+	if err := s2.Use("o7", "n7", later.Unix()+900, later, map[string]uint32{"k": 5}); err != ErrCounter {
+		t.Errorf("same counter: %v", err)
+	}
+	if err := s2.Use("o8", "n8", later.Unix()+900, later, map[string]uint32{"k": 0}); err != ErrCounter {
+		t.Errorf("counter back to 0: %v", err)
+	}
+	fi, _ := os.Stat(p)
+	if fi.Mode().Perm() != 0o600 {
+		t.Errorf("mode %v", fi.Mode().Perm())
+	}
+	must(t, os.WriteFile(p, []byte("{bad"), 0o600))
+	if _, err := LoadState(p); err == nil {
+		t.Error("a bad state file loads")
+	}
+}
+
+func TestLogModeAndRotate(t *testing.T) {
+	p := filepath.Join(t.TempDir(), "cleanup.log")
+	l, err := OpenLog(p)
+	must(t, err)
+	must(t, l.Write(LogEntry{Event: EventRefused, Code: "x"}))
+	fi, _ := os.Stat(p)
+	if fi.Mode().Perm() != 0o600 {
+		t.Errorf("mode %v", fi.Mode().Perm())
+	}
+	must(t, os.WriteFile(p, make([]byte, logMax), 0o600))
+	must(t, l.Write(LogEntry{Event: EventDone}))
+	b, _ := os.ReadFile(p)
+	if !exists(p+".1") || strings.Count(string(b), "\n") != 1 {
+		t.Errorf("no rotate")
+	}
+}
+
+func TestPolicyReportOfRunner(t *testing.T) {
+	h := newHost(t)
+	rep := h.r.PolicyReport()
+	if !rep.Enabled || len(rep.Approvers) != 1 || rep.Error != "" {
+		t.Errorf("report = %+v", rep)
+	}
+	must(t, os.Chmod(h.th.CleanupPath(), 0o644))
+	if rep := h.r.PolicyReport(); rep.Enabled || rep.Error == "" {
+		t.Errorf("bad file: report = %+v", rep)
+	}
+}

@@ -281,7 +281,7 @@ Push mode sends samples over HTTPS to a Towertail server. The server contract is
 | `--no-proc-cwd` | off | Do not send `cwd` and `repo`. `start` saves the value as `no_proc_cwd` in `sampler.json`. |
 | `--no-agents` | off | Do not send `agents` and `agent_pid`. `start` saves the value as `no_agents` in `sampler.json`. |
 | `--no-docker` | off | Do not read Docker for `health.docker`. `start` saves the value as `no_docker` in `sampler.json`. |
-| `--heartbeat <dur>` | 15s | Time between polls of `GET /v1/control/next`. The sampler polls when `--allow-control` or `--allow-disk-scan` is on, and also when agents are on (no `--no-agents`), because `agent_detail` is on by default. |
+| `--heartbeat <dur>` | 15s | Time between polls of `GET /v1/control/next`. The sampler polls when `--allow-control` or `--allow-disk-scan` is on, when agents are on (no `--no-agents`), because `agent_detail` is on by default, and when `cleanup.yaml` was there at start. |
 
 **Send timing.** The sampler sends each sample as soon as it has collected it. The flush period is the longest wait. After a good send, the sampler sends the rest of the buffer at once, in batches. `push` has the flags `--flush` (default 5 s) and `--batch` (default 10). `start` has no such flags, and it uses these defaults. A sample never waits for a slow tier-2 collector (§4, "Tiers"), so a sample takes about 4 s at most. A collection that takes longer than the interval writes `push: sample took …` in the log, at most once a minute.
 
@@ -358,6 +358,59 @@ Push mode sends samples over HTTPS to a Towertail server. The server contract is
 - It refuses pid 0, pid 1, the sampler itself, and any target list that holds an ancestor of the sampler. A refusal sends no signal.
 - The stop runs in its own goroutine, so a grace wait does not stop the heartbeat. The sampler logs `push: kill_process: …`.
 
+**Signed cleanup.** A `disk_cleanup` message carries a cleanup order that an admin signed with a passkey. The sampler handles it only when `~/.towertail/cleanup.yaml` was there when the sampler started (§3.8). Then the heartbeat also runs. With no host file at start, the sampler sends a `cleanup_off` report and deletes nothing. A new host file needs a sampler restart. A change to a host file that was there at start applies to the next order, because the sampler reads the file for each order.
+
+The message is:
+
+```json
+{"id":"…","kind":"disk_cleanup","payload":{
+  "order":{"v":1,"id":"…","plan_id":"…","node_id":"…","machine_id":"…","issued_ts":1790000000,"expires_ts":1790000900,
+           "nonce":"<base64url of 16 random bytes>","plan_digest":"<hex>","items":[<plan items, §3.4>]},
+  "approvals":[{"credential_id":"…","authenticator_data":"…","client_data_json":"…","signature":"…"}]}}
+```
+
+Each approval value is base64url with no padding: the raw WebAuthn assertion (`authenticatorData`, `clientDataJSON` and the DER `signature` of `navigator.credentials.get`).
+
+**Order hash.** `pkg/cleanup.OrderHash` is the SHA-256 of a list of netstrings, as the plan digest of §3.4: `towertail-cleanup-order-v1`, `v`, `id`, `plan_id`, `node_id`, `machine_id`, `issued_ts`, `expires_ts`, `nonce`, `plan_digest`, the item count, then each item sorted by `id` (byte order) in the item form of §3.4. The WebAuthn challenge is the 32 hash bytes. So `clientDataJSON.challenge` is the base64url (no padding) of the hash. `testdata/cleanup-order-v1.json` holds test vectors (input, bytes in hex, hash in hex, challenge). Each release has it as an asset.
+
+**Checks.** The sampler checks the whole order in this order. The first check that fails refuses the order with its code, and nothing is deleted:
+
+| Code | Check |
+|---|---|
+| `busy` | No other order runs. |
+| `unsupported_os` | The OS is macOS or Linux. |
+| `runs_as_root` | The effective uid is not 0. |
+| `cleanup_off`, `bad_policy` | The host file loads, is safe (§3.8) and has `enabled: true`. |
+| `unknown_key`, `bad_signature`, `too_few_approvers` | Each approval verifies (ES256) with a pinned key that has its credential id: `clientDataJSON.type` is `webauthn.get`, `challenge` is the order hash, `origin` is an origin of the key, `crossOrigin` is not true, `authenticatorData[0:32]` is SHA-256 of the RP ID of the key, the UP (0x01) and UV (0x04) flags are set, and the signature over `authenticatorData ‖ SHA-256(clientDataJSON)` verifies. Approvals of one key count as one. `min_approvers` different keys must sign. |
+| `wrong_host` | `node_id` is the `node_id` of the host file and `machine_id` is the machine id of the host. |
+| `expired` | `issued_ts` ≤ now + 2 min, now < `expires_ts`, and `expires_ts − issued_ts` ≤ 15 min. |
+| `replay`, `bad_signature` | The nonce is 16 bytes. The order id and the nonce were not used before (`cleanup.state.json`). The signature counter of each key is more than the last one, unless both are 0 (passkeys that sync give 0). A counter that does not go up is `bad_signature`. The sampler saves the state before it deletes. |
+| `not_allowed` | `v` is 1 and `id` is set. Each item id is unique. Each action is a known action and is in `actions` of the host file. Params are only the params of the action, in range. Only `delete_glob` has a glob, with no separator. Each delete item has a clean absolute path in an allow root, not on the never list, and a fingerprint. |
+| `too_large` | The sum of the item bytes is at most `max_bytes_per_order`. |
+
+Then the sampler runs the items in order. A delete item runs in an `os.Root` that is open at its allow root (symlinks resolved, and checked again against the never list), so no path can go out of the root. Before each delete:
+
+- No part of the path below the root is a symlink.
+- `dev`, `ino` and `kind` match the fingerprint, and the device is the device of the allow root.
+- A file item matches `size` and `mtime`. A folder item matches `mtime`, except for the cache and build output rules, whose folders change all the time.
+- The measured size is at most `bytes × 1.5 + 1 GB`.
+
+A changed item is `skipped` with the reason. An I/O error is `failed`. When the measured bytes pass what is left of `max_bytes_per_order`, that item and all next items are `skipped` with the reason `budget`. `delete_tree` of the allow root itself removes its contents and keeps the folder. A tool action runs a fixed argument list with an absolute binary path (`/usr/local/bin/docker`, `/opt/homebrew/bin/docker` or `/usr/bin/docker`), no shell, a 10 min limit and 64 KiB of output.
+
+**Report.** The sampler sends the report with `PUT /v1/cleanup-orders/{id}/report` (gzip, retries as for a scan result):
+
+```json
+{"v":1,"order_id":"…","state":"done","code":"","reason":"","approvers":["SHA256:…"],
+ "items":[{"id":"npm-cache/1","state":"deleted","freed_bytes":123,"reason":""}],
+ "freed_bytes":123,"started_ts":"…","duration_ms":40}
+```
+
+`state` is `done` or `refused`. A refused report has `code` and `reason`. An item `state` is `deleted`, `skipped` or `failed`. A tool item has `freed_bytes` 0.
+
+**Policy.** When cleanup is on, the heartbeat sends the policy with `PUT /v1/sampler/cleanup-policy` at start and after each change: `{"v":1,"enabled":true,"os":"darwin","runs_as_root":false,"error":"","allow":["/Users/a/Library/Caches"],"actions":["delete_tree"],"max_bytes_per_order":100000000000,"min_approvers":1,"approvers":[{"name":"…","fingerprint":"SHA256:…"}]}`. It holds no key.
+
+**Log.** Each order writes `~/.towertail/cleanup.log` (JSON lines, mode 0600, append only, one old file `cleanup.log.1` at 10 MB): one `refused` line with the code and the reason, or an `accepted` line, one `item` line for each item and a `done` line. When the `accepted` line cannot be written, the sampler refuses the order.
+
 ### 3.6 Agents subcommand
 
 ```
@@ -408,6 +461,55 @@ Output keys: `pid`, `start_ts`, `termed`, `killed`, `gone`, `error`. The arrays 
 The stop follows the rules of "Kill" in §3.5: the start time check before each signal, deepest first, SIGTERM then SIGKILL after the grace, and the refusal of pid 0, pid 1, the sampler and its ancestors. On Windows, with a grace and `--tree`, the command runs `taskkill /PID <pid> /T` for the root, waits, and runs `taskkill /PID <pid> /F` for each survivor, deepest first.
 
 Exit codes: 0 when the stop ran (also when some targets are in `gone`), 1 when the process is gone, has a new start time or is protected (the line has `error`), 2 for a bad flag (the line has `error`). The command ignores SIGHUP, so a closed SSH session does not end the stop between the two signals.
+
+### 3.8 Cleanup subcommand
+
+```
+towertail-sampler cleanup init [--allow PATH]... [--action NAME]... [--max-bytes 50GB] [--enable]
+towertail-sampler cleanup trust [--name NAME]
+towertail-sampler cleanup trust --key-file FILE|- --credential-id ID --rp-id ID --origin URL... --name NAME [--node-id ID] [--yes]
+towertail-sampler cleanup untrust FINGERPRINT
+towertail-sampler cleanup status
+```
+
+These commands set up `~/.towertail/cleanup.yaml`, the host file of signed cleanup (§3.5). No file means that cleanup is off.
+
+```yaml
+enabled: true
+node_id: 7f3c…                  # set by cleanup trust
+approvers:
+  - name: Fritz MacBook (Touch ID)
+    key: MFkwEwYHKoZIzj0CAQ…     # SPKI DER, base64
+    fingerprint: SHA256:Qm4x…    # SHA-256 of the SPKI, base64 with no padding
+    credential_id: 3q2-7w…       # base64url
+    rp_id: towertail.com
+    origins: [https://app.towertail.com, https://towertail.com]
+min_approvers: 1
+allow:
+  - ~/Library/Developer/Xcode/DerivedData
+  - ~/Library/Caches
+actions: [delete_tree, delete_contents, delete_glob, go_cache_trim]
+max_bytes_per_order: 100GB
+```
+
+The sampler refuses a host file (`bad_policy`) when:
+
+- It is a symlink, it is not owned by the user of the sampler, or its mode is wider than 0600.
+- Its folder is a symlink, is not owned by the user, or others can write it.
+- It has an unknown key, an unknown action, a fingerprint that is not the fingerprint of the key, a key that is not ECDSA P-256, an origin that is not `https` (`http` only for localhost), or no `max_bytes_per_order`.
+- An allow root is not absolute, or is on, above or (with its symlinks resolved) in the never list.
+
+**Never list.** The built-in never list wins over the file. On macOS and Linux it blocks `/`, the home folder and each folder above them, `/var`, `/tmp`, `/opt`, `/Users`, `/home`, `/Volumes`, `~/Library` (but not the folders below them), and all of `/System`, `/usr`, `/bin`, `/sbin`, `/etc`, `/private`, `/Library`, `/Applications`, `/boot`, `/proc`, `/sys`, `/root`, `/var/lib`, `~/Documents`, `~/Desktop`, `~/Pictures`, `~/Movies`, `~/Music`, `~/.ssh`, `~/.gnupg`, `~/.config`, `~/.towertail`, `~/Library/Keychains`, `~/Library/Mobile Documents`, the never paths of the scan rules, and each path with a `.git` part. `cleanup status` prints the full list.
+
+| Command | Does |
+|---|---|
+| `init` | Writes the host file (mode 0600) when it is not there: `enabled: false` unless `--enable`, no keys, the allow roots of `--allow`, the delete actions unless `--action`. Refuses an allow root on the never list. |
+| `trust` | Uses the saved endpoint and token of `start`. Opens a pairing (`POST /v1/sampler/cleanup-trust`) and prints the code. Polls `GET /v1/sampler/cleanup-trust/{id}` every 2 s for 10 min. Shows the key name, the user and the fingerprint, and asks `Trust this key? Compare the fingerprint with the app. [y/N]`. On `y` it adds the key and sets `node_id`. `--yes` is refused in this mode. |
+| `trust --key-file` | Local mode for the Mac app. No server. Reads the SPKI key (PEM, base64 or DER) from the file or stdin. `--yes` skips the question. `--node-id` sets `node_id`. |
+| `untrust` | Removes the key with the fingerprint. |
+| `status` | Prints the policy, the keys with fingerprints, the never list and the last 10 lines of `cleanup.log`. |
+
+The commands write the file through a temp file and refuse to write a bad file. Exit codes: 0 for success, 1 when the key is not trusted or not found or a pairing fails, 2 when the command runs as root, on Windows, with no host file, or with a bad host file or flag. A new host file needs a sampler restart.
 
 ---
 
@@ -742,17 +844,18 @@ Running as the SSH-authenticated **non-root** user:
 │   ├── attrib/                  # AI session attribution: engine, env allow-list, detail cache, agent and driver profiles
 │   ├── collect/                 # gopsutil wrappers: cpu, mem, disk, net, host, proc, ports (libproc on macOS), health
 │   ├── proctree/                # one-pass process table (pid, ppid, name, start, uid, tty) and tree queries
-│   ├── push/                    # push mode and disk scan jobs (experimental)
+│   ├── cleanup/                 # signed cleanup orders: host file, never list, checks, deletes in os.Root, log
+│   ├── push/                    # push mode, disk scan jobs and cleanup orders (experimental)
 │   ├── scan/                    # scan mode: walker, prune, categories, cleanup rules
 │   ├── tier/                    # runner for tier-2 collectors: wait, last good value, skipped entry
 │   └── version/
 │       └── version.go           # ldflags-injected Version + SHA
 ├── pkg/
-│   ├── cleanup/                 # canonical bytes and digest of a cleanup plan (standard library only)
+│   ├── cleanup/                 # plan digest, order hash, WebAuthn ES256 verify (standard library only; the server imports it)
 │   └── schema/
 │       ├── sample.go            # Sample struct + JSON marshaling (public wire contract)
 │       ├── scan.go              # scan lines (public wire contract)
-│       ├── cleanup.go           # known cleanup actions, plan items, fingerprints (public wire contract)
+│       ├── cleanup.go           # known cleanup actions, plan items, fingerprints, orders, reports (public wire contract)
 │       └── push.go              # push protocol shapes: join, ingest replies, control messages (public wire contract)
 ├── testdata/                    # sample JSON fixtures
 ├── docker/                      # container image for push mode
@@ -772,6 +875,7 @@ The build script iterates the seven triples, runs the Go build, and writes `<tri
 - **Agent detail contract test.** `pkg/schema` decodes `testdata/agent-detail-v1.json` with unknown fields disallowed, and checks that the fixture holds each key of `AgentDetail`. The kill tests use fake process tables and, on unix, a process tree that the test starts itself.
 - **Scan contract test.** `internal/scan` makes `testdata/scan-<os>.ndjson` from fake trees (`go test ./internal/scan -run TestGoldenFixtures -update`) and fails when a fixture is out of date. The `testdata/scan-incremental*.ndjson` fixtures are written by hand. `pkg/schema` decodes each line with unknown fields disallowed and checks that the fixtures hold each key of the scan types. The scan tests check the plan items of each rec: action, absolute path, fingerprint and bytes. The scan tests also run each `sh` command in bash and each `pwsh` command in PowerShell (when it is installed) with awkward folder names.
 - **Plan digest test.** `pkg/cleanup` checks each vector of `testdata/cleanup-digest-v1.json` (`go test ./pkg/cleanup -update` writes it again). The Mac app and the web app keep a copy and check the same vectors.
+- **Order hash test.** `pkg/cleanup` checks each vector of `testdata/cleanup-order-v1.json` the same way. The WebAuthn tests sign assertions with a key that the test makes (`pkg/cleanup/cleanuptest`). `internal/cleanup` runs signed orders on temp folders: each refusal code, symlink swaps, a new inode, the budget, and the host file modes.
 - **Schema contract test** on the client side: decode the same fixture into the client `Sample` type and fail on unknown fields. Each sampler release ships `sample-v1.json`, `agent-detail-v1.json` and the `scan-<os>.ndjson` fixtures as assets for these tests.
 
 ---

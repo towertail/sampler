@@ -63,4 +63,5 @@ release:
     - glob: testdata/agent-detail-v1.json
     - glob: testdata/scan-*.ndjson
     - glob: testdata/cleanup-digest-v1.json
+    - glob: testdata/cleanup-order-v1.json
     - glob: scripts/install.sh

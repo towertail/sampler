@@ -34,12 +34,15 @@ Supported targets (7 triples): `linux-amd64`, `linux-arm64`, `linux-armv7`, `dar
 | kill | `towertail-sampler kill --pid <pid> --start <start_ts> --tree` | Stop a process and, with `--tree`, its children, deepest first. Write the result as one JSON line. |
 | push (experimental) | `towertail-sampler push --endpoint <url> --token <token>` | Send samples over HTTPS to a Towertail server. |
 | start (experimental) | `towertail-sampler start --endpoint <url> --token-file -` | Run push mode in the background and set a reboot entry. Use `stop` and `status` to manage it. |
+| cleanup | `towertail-sampler cleanup init --allow ~/Library/Caches`, then `cleanup trust` | Set up signed cleanup. `init` writes `~/.towertail/cleanup.yaml` (mode 0600, off). `trust` pins an approver passkey after you compare its fingerprint. `untrust` removes a key. `status` shows the policy, the keys, the never list and the log. |
 
 Use `--no-disk`, `--no-net`, `--no-proc`, `--no-ports`, `--no-health` and `--no-docker` to skip a collector. Use `--no-proc-cwd` to keep the working folders of processes on the host. Use `--no-agents` to skip the AI session attribution. Run `towertail-sampler --help` for all flags.
 
 The `once`, `stream` and `self-check` modes do not make network calls.
 
 Push mode does control messages from the server only with an opt-in flag. `--allow-control` lets the server stop a process and its children. Agent detail (`agent_detail`) needs no flag: turn it off with `--no-agents`. `--allow-disk-scan` lets the server start a disk scan, and the sampler then sends the scan result to the server. `start` takes the same flags.
+
+Signed cleanup (`disk_cleanup`) needs `~/.towertail/cleanup.yaml` when the sampler starts. The sampler deletes only the items of an order that a pinned passkey signed, only in the allow roots of the file, never in the built-in never list, and never as root. Each order goes to `~/.towertail/cleanup.log`. See `docs/wire-format.md` §3.5 and §3.8.
 
 Push mode and the `start` command are experimental. Their flags and the server protocol can change in a minor release. Do not use them in production.
 

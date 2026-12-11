@@ -1,11 +1,12 @@
 module github.com/towertail/sampler
 
-go 1.24.0
+go 1.25.0
 
 require (
 	github.com/shirou/gopsutil/v4 v4.26.3
 	github.com/urfave/cli/v3 v3.8.0
 	golang.org/x/sys v0.41.0
+	gopkg.in/yaml.v3 v3.0.1
 )
 
 require (

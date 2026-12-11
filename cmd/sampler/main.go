@@ -157,6 +157,7 @@ func newCLI(stdout, stderr io.Writer) *cli.Command {
 					if ag != nil {
 						pcfg.AgentDetail = ag.detailFn(sw)
 					}
+					pcfg.Cleanup, pcfg.CleanupPolicy = cleanupPush(daemon.NewHome(""), stderr)
 					return runPush(ctx, pcfg, sw.sampleFn(newSampler(opts, ag, true)), daemon.Home{}, nil, stderr)
 				},
 			},
@@ -179,6 +180,7 @@ func newCLI(stdout, stderr io.Writer) *cli.Command {
 				Action: runStatus,
 			},
 			bootCommand(),
+			cleanupCommand(stdout),
 			{
 				Name:  "agents",
 				Usage: "write the detail of one process and its AI agent as one JSON line",

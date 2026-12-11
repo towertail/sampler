@@ -328,6 +328,7 @@ func runForeground(ctx context.Context, c *cli.Command, h daemon.Home, b bootMan
 	if ag != nil {
 		pcfg.AgentDetail = ag.detailFn(sw)
 	}
+	pcfg.Cleanup, pcfg.CleanupPolicy = cleanupPush(h, log)
 	err = runPush(ctx, pcfg, sw.sampleFn(newSampler(opts, ag, true)), h, b, log)
 	fmt.Fprintln(log, "stop")
 	return err

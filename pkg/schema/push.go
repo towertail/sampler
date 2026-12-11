@@ -8,6 +8,9 @@ const (
 	ControlKindDiskScan    = "disk_scan"
 	// ControlKindAgentDetail asks for the detail of one AI agent.
 	ControlKindAgentDetail = "agent_detail"
+	// ControlKindDiskCleanup carries a signed cleanup order. The payload
+	// is a DiskCleanupPayload.
+	ControlKindDiskCleanup = "disk_cleanup"
 )
 
 // Values of the reason key of an IngestGone.

@@ -2,7 +2,8 @@
 // HTTPS. It buffers samples in-memory, flushes them as NDJSON (gzip
 // encoded), and retries with backoff on network / 5xx errors. A
 // concurrent heartbeat goroutine long-polls the control endpoint when
-// AllowControl or AllowDiskScan is true, or AgentDetail is set.
+// AllowControl or AllowDiskScan is true, or AgentDetail or Cleanup is
+// set.
 package push
 
 import (
@@ -48,6 +49,13 @@ type Config struct {
 	// OnProcCwd gets the proc_cwd key of an ingest reply: true sends the
 	// working folders. Nil ignores the key. The flush goroutine calls it.
 	OnProcCwd func(send bool)
+	// Cleanup runs disk_cleanup orders. Nil refuses them with
+	// cleanup_off. The sampler sets it only when cleanup.yaml was there
+	// at start.
+	Cleanup CleanupFn
+	// CleanupPolicy gives the policy that the heartbeat PUTs when it
+	// changes. Nil sends no policy.
+	CleanupPolicy PolicyFn
 }
 
 // DefaultInterval is the sample cadence when the config sets none.
@@ -127,7 +135,7 @@ func (p *pusher) run(ctx context.Context, sampleFn SampleFn) error {
 	wg.Add(1)
 	go func() { defer wg.Done(); p.flush(ctx, cancel) }()
 
-	if p.cfg.AllowControl || p.cfg.AllowDiskScan || p.cfg.AgentDetail != nil {
+	if p.cfg.AllowControl || p.cfg.AllowDiskScan || p.cfg.AgentDetail != nil || p.cfg.Cleanup != nil {
 		wg.Add(1)
 		go func() { defer wg.Done(); p.heartbeat(ctx) }()
 	}
@@ -135,6 +143,7 @@ func (p *pusher) run(ctx context.Context, sampleFn SampleFn) error {
 	wg.Wait()
 	p.scans.Wait()
 	p.details.Wait()
+	p.cleanups.Wait()
 	p.stops.Wait()
 	if p.gone != nil {
 		return p.gone
@@ -172,9 +181,12 @@ type pusher struct {
 	// each in its own goroutine (stops), so a grace wait does not block
 	// the heartbeat.
 	details *DetailRunner
-	stopper stopper
-	stops   sync.WaitGroup
-	stderr  io.Writer
+	// cleanups runs disk_cleanup orders. policy sends the host policy.
+	cleanups *CleanupRunner
+	policy   *policySender
+	stopper  stopper
+	stops    sync.WaitGroup
+	stderr   io.Writer
 
 	now         func() time.Time
 	lastAuthLog time.Time
@@ -195,14 +207,16 @@ type pusher struct {
 func newPusher(cfg Config, stderr io.Writer) *pusher {
 	client := httpClient(cfg.Insecure)
 	return &pusher{
-		cfg:     cfg,
-		client:  client,
-		ring:    newRing(cfg.Buffer),
-		scans:   NewScanRunner(cfg, client, ExecScanStarter(stderr), stderr),
-		details: NewDetailRunner(cfg, client, stderr),
-		stopper: proctree.NewStopper(),
-		stderr:  stderr,
-		now:     time.Now,
+		cfg:      cfg,
+		client:   client,
+		ring:     newRing(cfg.Buffer),
+		scans:    NewScanRunner(cfg, client, ExecScanStarter(stderr), stderr),
+		details:  NewDetailRunner(cfg, client, stderr),
+		cleanups: NewCleanupRunner(cfg, client, stderr),
+		policy:   &policySender{fn: cfg.CleanupPolicy, results: newResultClient(cfg, client, stderr)},
+		stopper:  proctree.NewStopper(),
+		stderr:   stderr,
+		now:      time.Now,
 
 		kick:       make(chan struct{}, 1),
 		intervalCh: make(chan time.Duration, 1),
@@ -515,13 +529,22 @@ func (p *pusher) logAuthRejected(status int) {
 func (p *pusher) heartbeat(ctx context.Context) {
 	t := time.NewTicker(p.cfg.Heartbeat)
 	defer t.Stop()
+	p.sendPolicy(ctx)
 	for {
 		select {
 		case <-ctx.Done():
 			return
 		case <-t.C:
+			p.sendPolicy(ctx)
 			p.pollControl(ctx)
 		}
+	}
+}
+
+// sendPolicy PUTs the cleanup policy at start and after a change.
+func (p *pusher) sendPolicy(ctx context.Context) {
+	if err := p.policy.send(ctx); err != nil && ctx.Err() == nil {
+		fmt.Fprintf(p.stderr, "push: cleanup policy: %v\n", err)
 	}
 }
 
@@ -554,6 +577,10 @@ func (p *pusher) pollControl(ctx context.Context) {
 	case schema.ControlKindAgentDetail:
 		if err := p.details.Handle(ctx, msg); err != nil {
 			fmt.Fprintf(p.stderr, "push: agent_detail: %v\n", err)
+		}
+	case schema.ControlKindDiskCleanup:
+		if err := p.cleanups.Handle(ctx, msg); err != nil {
+			fmt.Fprintf(p.stderr, "push: disk_cleanup: %v\n", err)
 		}
 	case schema.ControlKindKillProcess:
 		if !p.cfg.AllowControl {

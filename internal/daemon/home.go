@@ -52,6 +52,15 @@ func (h Home) StatePath() string  { return filepath.Join(h.Dir, "sampler.state.j
 // ScanIndexDir is the folder of the disk scan size index.
 func (h Home) ScanIndexDir() string { return filepath.Join(h.Dir, "scan-index") }
 
+// CleanupPath is the host file of signed cleanup.
+func (h Home) CleanupPath() string { return filepath.Join(h.Dir, "cleanup.yaml") }
+
+// CleanupLogPath is the append-only log of cleanup orders.
+func (h Home) CleanupLogPath() string { return filepath.Join(h.Dir, "cleanup.log") }
+
+// CleanupStatePath holds the used order nonces.
+func (h Home) CleanupStatePath() string { return filepath.Join(h.Dir, "cleanup.state.json") }
+
 // AgentsCachePath is the file of the one-shot AI session cache.
 func (h Home) AgentsCachePath() string { return filepath.Join(h.Dir, "agents-cache.json") }
 

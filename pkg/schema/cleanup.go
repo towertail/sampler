@@ -110,3 +110,163 @@ type CleanupItem struct {
 	// Params are the typed params of the action.
 	Params map[string]int64 `json:"params,omitempty"`
 }
+
+// CleanupOrderVersion is the v of a CleanupOrder.
+const CleanupOrderVersion = 1
+
+// CleanupOrder is the object that an approver signs. The WebAuthn
+// challenge is cleanup.OrderHash of it. The sampler deletes only the
+// items of a signed order.
+type CleanupOrder struct {
+	V         int    `json:"v"`
+	ID        string `json:"id"`
+	PlanID    string `json:"plan_id"`
+	NodeID    string `json:"node_id"`
+	MachineID string `json:"machine_id"`
+	// IssuedTS and ExpiresTS are Unix seconds.
+	IssuedTS  int64 `json:"issued_ts"`
+	ExpiresTS int64 `json:"expires_ts"`
+	// Nonce is base64url (no padding) of 16 random bytes.
+	Nonce      string        `json:"nonce"`
+	PlanDigest string        `json:"plan_digest"`
+	Items      []CleanupItem `json:"items"`
+}
+
+// CleanupApproval is one WebAuthn assertion over an order. Each value is
+// base64url with no padding.
+type CleanupApproval struct {
+	CredentialID      string `json:"credential_id"`
+	AuthenticatorData string `json:"authenticator_data"`
+	ClientDataJSON    string `json:"client_data_json"`
+	Signature         string `json:"signature"`
+}
+
+// DiskCleanupPayload is the payload of a disk_cleanup message.
+type DiskCleanupPayload struct {
+	Order     CleanupOrder      `json:"order"`
+	Approvals []CleanupApproval `json:"approvals"`
+}
+
+// Values of CleanupReport.State.
+const (
+	CleanupDone    = "done"
+	CleanupRefused = "refused"
+)
+
+// Values of CleanupItemResult.State.
+const (
+	CleanupItemDeleted = "deleted"
+	CleanupItemSkipped = "skipped"
+	CleanupItemFailed  = "failed"
+)
+
+// Codes of a refused order (CleanupReport.Code).
+const (
+	CleanupOff      = "cleanup_off"
+	RunsAsRoot      = "runs_as_root"
+	BadPolicy       = "bad_policy"
+	UnsupportedOS   = "unsupported_os"
+	BadSignature    = "bad_signature"
+	UnknownKey      = "unknown_key"
+	TooFewApprovers = "too_few_approvers"
+	WrongHost       = "wrong_host"
+	Expired         = "expired"
+	Replay          = "replay"
+	NotAllowed      = "not_allowed"
+	TooLarge        = "too_large"
+	Busy            = "busy"
+)
+
+// CleanupReportVersion is the v of a CleanupReport and a
+// CleanupPolicyReport.
+const CleanupReportVersion = 1
+
+// CleanupReport is the body of PUT /v1/cleanup-orders/{id}/report.
+type CleanupReport struct {
+	V       int    `json:"v"`
+	OrderID string `json:"order_id"`
+	// State is CleanupDone or CleanupRefused.
+	State string `json:"state"`
+	// Code is set for a refused order.
+	Code   string `json:"code,omitempty"`
+	Reason string `json:"reason,omitempty"`
+	// Approvers are the fingerprints of the keys that signed.
+	Approvers  []string            `json:"approvers"`
+	Items      []CleanupItemResult `json:"items"`
+	FreedBytes int64               `json:"freed_bytes"`
+	StartedTS  string              `json:"started_ts"`
+	DurationMs int64               `json:"duration_ms"`
+}
+
+// CleanupItemResult is the result of one item of an order.
+type CleanupItemResult struct {
+	ID string `json:"id"`
+	// State is CleanupItemDeleted, CleanupItemSkipped or CleanupItemFailed.
+	State      string `json:"state"`
+	FreedBytes int64  `json:"freed_bytes"`
+	Reason     string `json:"reason,omitempty"`
+}
+
+// CleanupPolicyReport is the body of PUT /v1/sampler/cleanup-policy. It
+// tells the server what the host file allows. It holds no secret.
+type CleanupPolicyReport struct {
+	V          int    `json:"v"`
+	Enabled    bool   `json:"enabled"`
+	OS         string `json:"os"`
+	RunsAsRoot bool   `json:"runs_as_root"`
+	// Error is set when the host file is bad.
+	Error            string                `json:"error,omitempty"`
+	Allow            []string              `json:"allow"`
+	Actions          []string              `json:"actions"`
+	MaxBytesPerOrder int64                 `json:"max_bytes_per_order"`
+	MinApprovers     int                   `json:"min_approvers"`
+	Approvers        []CleanupApproverInfo `json:"approvers"`
+}
+
+// CleanupApproverInfo is one pinned key of the host file.
+type CleanupApproverInfo struct {
+	Name        string `json:"name"`
+	Fingerprint string `json:"fingerprint"`
+}
+
+// CleanupTrustStart is the body of POST /v1/sampler/cleanup-trust.
+type CleanupTrustStart struct {
+	Name      string `json:"name"`
+	MachineID string `json:"machine_id"`
+}
+
+// CleanupTrustStartResponse is the reply of POST /v1/sampler/cleanup-trust.
+type CleanupTrustStartResponse struct {
+	PairingID string `json:"pairing_id"`
+	// Code is the code that the person types in the app.
+	Code      string `json:"code"`
+	ExpiresTS string `json:"expires_ts"`
+}
+
+// Values of CleanupTrustPoll.State.
+const (
+	TrustWaiting = "waiting"
+	TrustReady   = "ready"
+	TrustExpired = "expired"
+)
+
+// CleanupTrustPoll is the reply of GET /v1/sampler/cleanup-trust/{id}.
+// Key is set only when State is TrustReady.
+type CleanupTrustPoll struct {
+	State string           `json:"state"`
+	Key   *CleanupTrustKey `json:"key,omitempty"`
+}
+
+// CleanupTrustKey is the approver key that a pairing gives.
+type CleanupTrustKey struct {
+	Name string `json:"name"`
+	// User is the email of the owner of the key.
+	User string `json:"user"`
+	// CredentialID is base64url.
+	CredentialID string `json:"credential_id"`
+	// PublicKey is base64 (standard) of the SPKI DER.
+	PublicKey string   `json:"public_key"`
+	RPID      string   `json:"rp_id"`
+	Origins   []string `json:"origins"`
+	NodeID    string   `json:"node_id"`
+}
