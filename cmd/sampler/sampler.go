@@ -30,6 +30,10 @@ const (
 	nfsEvery = 10 * time.Second
 	// nfsShowLimit cancels one `log show` run of --once mode.
 	nfsShowLimit = 10 * time.Second
+	// panicsWait, panicsLimit and panicsEvery set the panic report runner.
+	panicsWait  = time.Second
+	panicsLimit = 20 * time.Second
+	panicsEvery = 10 * time.Minute
 )
 
 // startNFSLog, readNFSLog and nfsLogSupported are replaced in tests, so
@@ -38,6 +42,9 @@ var (
 	startNFSLog     = collect.StartNFSLog
 	readNFSLog      = collect.ReadNFSLog
 	nfsLogSupported = runtime.GOOS == "darwin"
+	// panicReportDir is the folder of the panic reports. Only macOS has one.
+	panicReportDir  = collect.PanicReportDir
+	panicsSupported = runtime.GOOS == "darwin"
 )
 
 // procResult is the value of the procs runner. The agents run in it, as
@@ -77,11 +84,15 @@ type sampler struct {
 	nfsLogErr error
 	// nfsShow reads the log in one-shot mode.
 	nfsShow *tier.Runner[time.Time]
+	// panics reads the kernel panic reports. It is nil off macOS.
+	panics   *tier.Runner[schema.CrashInfo]
+	panicSrc *collect.PanicReports
 	// nfsStop ends the mount watch, the log child and the log read.
 	nfsStop context.CancelFunc
 	nfsCtx  context.Context
 	nfsWG   sync.WaitGroup
-	nfsHome daemon.Home
+	// stateHome holds the files of the one-shot state.
+	stateHome daemon.Home
 }
 
 // newSampler returns a sampler. A nil ag leaves out the agents block.
@@ -117,6 +128,7 @@ func newSampler(opts options, ag *agentState, stream bool) *sampler {
 			s.docker = newDockerRunner(stream)
 		}
 		s.startNFS()
+		s.startPanics()
 	}
 	return s
 }
@@ -134,14 +146,31 @@ func (s *sampler) startNFS() {
 		}
 		return
 	}
-	s.nfsHome = nfsStateHome()
-	if f, err := s.nfsHome.LoadNFSState(); err == nil {
+	s.stateHome = nfsStateHome()
+	if f, err := s.stateHome.LoadNFSState(); err == nil {
 		_ = s.nfs.Load(f, time.Now())
 		f.Close()
 	}
 	if !s.opts.noNFSLog && nfsLogSupported {
 		s.nfsShow = tier.NewRunner("nfs_log", tier.Options{Wait: nfsShowLimit, Limit: nfsShowLimit}, s.showNFSLog)
 	}
+}
+
+// startPanics makes the panic report runner. In one-shot mode it loads the
+// cache of the last run. startNFS sets stateHome first.
+func (s *sampler) startPanics() {
+	if !panicsSupported {
+		return
+	}
+	s.panicSrc = collect.NewPanicReports(panicReportDir, nil)
+	o := tier.Options{Wait: panicsWait, Limit: panicsLimit}
+	if s.stream {
+		o.Every = panicsEvery
+	} else if f, err := s.stateHome.LoadPanicsCache(); err == nil {
+		_ = s.panicSrc.Load(f)
+		f.Close()
+	}
+	s.panics = tier.NewRunner("panics", o, s.panicSrc.Collect)
 }
 
 // showNFSLog reads the kernel log since the last read. It does nothing
@@ -164,7 +193,8 @@ func (s *sampler) showNFSLog(ctx context.Context) (time.Time, []string) {
 	return last, nil
 }
 
-// close stops the NFS work. In one-shot mode it saves the NFS state.
+// close stops the NFS work. In one-shot mode it saves the NFS state and
+// the panic report cache.
 func (s *sampler) close() {
 	if s.nfsStop != nil {
 		s.nfsStop()
@@ -172,7 +202,10 @@ func (s *sampler) close() {
 	s.nfsLog.Stop()
 	s.nfsWG.Wait()
 	if s.persist && s.nfs != nil {
-		_ = s.nfsHome.SaveNFSState(s.nfs.Save)
+		_ = s.stateHome.SaveNFSState(s.nfs.Save)
+		if s.panicSrc != nil {
+			_ = s.stateHome.SavePanicsCache(s.panicSrc.Save)
+		}
 	}
 }
 
@@ -273,6 +306,7 @@ func (s *sampler) build(window time.Duration, noProcCwd bool) schema.Sample {
 		healthRes tier.Result[schema.HealthInfo]
 		mountsRes tier.Result[schema.MountInfo]
 		dockerRes tier.Result[schema.DockerInfo]
+		panicsRes tier.Result[schema.CrashInfo]
 	)
 	spawn := func(fn func()) {
 		wg.Add(1)
@@ -294,6 +328,9 @@ func (s *sampler) build(window time.Duration, noProcCwd bool) schema.Sample {
 	}
 	if s.docker != nil {
 		spawn(func() { dockerRes = s.docker.Get(now) })
+	}
+	if s.panics != nil {
+		spawn(func() { panicsRes = s.panics.Get(now) })
 	}
 	wg.Wait()
 
@@ -378,6 +415,13 @@ func (s *sampler) build(window time.Duration, noProcCwd bool) schema.Sample {
 			}
 		} else if s.opts.noDocker {
 			s.off("docker", 2)
+		}
+		if s.panics != nil {
+			tier.RecordResult(s.log, "panics", 2, panicsRes, now)
+			allErrs = append(allErrs, panicsRes.Errs...)
+			if panicsRes.Has {
+				hv.Crashes = &panicsRes.Value
+			}
 		}
 		if s.nfs != nil {
 			var errs []string

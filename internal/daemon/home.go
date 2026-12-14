@@ -93,6 +93,22 @@ func (h Home) SaveNFSState(write func(io.Writer) error) error {
 	return h.write(h.NFSStatePath(), buf.Bytes())
 }
 
+// PanicsCachePath is the file of the one-shot panic report cache.
+func (h Home) PanicsCachePath() string { return filepath.Join(h.Dir, "panics-cache.json") }
+
+// LoadPanicsCache opens the panic report cache. It returns os.ErrNotExist
+// when no cache was saved.
+func (h Home) LoadPanicsCache() (io.ReadCloser, error) { return os.Open(h.PanicsCachePath()) }
+
+// SavePanicsCache replaces the panic report cache with what write writes.
+func (h Home) SavePanicsCache(write func(io.Writer) error) error {
+	var buf bytes.Buffer
+	if err := write(&buf); err != nil {
+		return err
+	}
+	return h.write(h.PanicsCachePath(), buf.Bytes())
+}
+
 // StartConfig is the saved config of `start`. It holds no token.
 type StartConfig struct {
 	Endpoint      string        `json:"endpoint"`

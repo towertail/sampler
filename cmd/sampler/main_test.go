@@ -470,11 +470,15 @@ func TestBuildSampleDockerBlock(t *testing.T) {
 	smp := newSampler(opts, nil, false)
 	defer smp.close()
 	smp.docker = tier.NewRunner("docker", tier.Options{Wait: time.Second}, func(context.Context) (schema.DockerInfo, []string) {
-		return schema.DockerInfo{Error: "permission denied"}, nil
+		rt := schema.DockerRuntime{Name: schema.RuntimeOrbStack, State: schema.RuntimeStopped}
+		return schema.DockerInfo{Error: "permission denied", Runtime: &rt}, nil
 	})
 	s := smp.build(50*time.Millisecond, false)
 	if s.Health == nil || s.Health.Docker == nil || s.Health.Docker.Error != "permission denied" {
 		t.Fatalf("docker = %+v", s.Health)
+	}
+	if rt := s.Health.Docker.Runtime; rt == nil || rt.Name != schema.RuntimeOrbStack || rt.State != schema.RuntimeStopped {
+		t.Errorf("runtime = %+v, want orbstack stopped", rt)
 	}
 	for _, c := range s.Health.Sampler.Collectors {
 		if c.Name == "docker" && c.Result != schema.RunError {

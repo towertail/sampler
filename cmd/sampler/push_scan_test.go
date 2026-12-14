@@ -37,6 +37,10 @@ func TestMain(m *testing.M) {
 	}
 	agentsCacheHome = func() daemon.Home { return daemon.NewHome(home) }
 	nfsStateHome = func() daemon.Home { return daemon.NewHome(home) }
+	panicReportDir = filepath.Join(home, "panics")
+	if err := os.MkdirAll(panicReportDir, 0o755); err != nil {
+		panic(err)
+	}
 	startNFSLog = func(context.Context, collect.NFSLogSink) (*collect.NFSLog, error) {
 		return nil, errors.ErrUnsupported
 	}
