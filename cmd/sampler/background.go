@@ -288,6 +288,10 @@ func startBackground(ctx context.Context, c *cli.Command, h daemon.Home, b bootM
 // runForeground holds the lock, writes the pid and the log, and runs the
 // push loop until a signal or an exit order.
 func runForeground(ctx context.Context, c *cli.Command, h daemon.Home, b bootManager, cfg daemon.StartConfig, token string) error {
+	// Catch the signals before the lock, so that a stop during the setup
+	// still runs the cleanup and removes the pid file.
+	ctx, stop := signal.NotifyContext(ctx, os.Interrupt, syscall.SIGTERM)
+	defer stop()
 	lock, err := h.LockWait(lockWait)
 	if errors.Is(err, daemon.ErrRunning) {
 		pid, _ := h.Running()
