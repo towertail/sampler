@@ -56,6 +56,8 @@ type HealthInfo struct {
 	MemPressurePct *int           `json:"mem_pressure_pct,omitempty"`
 	Mounts         *MountInfo     `json:"mounts,omitempty"`
 	Docker         *DockerInfo    `json:"docker,omitempty"`
+	NFS            *NFSInfo       `json:"nfs,omitempty"`
+	Crashes        *CrashInfo     `json:"crashes,omitempty"`
 	Sampler        *SamplerInfo   `json:"sampler,omitempty"`
 }
 
@@ -80,7 +82,33 @@ type DockerInfo struct {
 	BuildCache        int         `json:"build_cache"`
 	Reclaimable       DockerBytes `json:"reclaimable"`
 	// Error tells why the sampler could not read Docker. The counts are then 0.
-	Error string `json:"error,omitempty"`
+	Error   string         `json:"error,omitempty"`
+	Runtime *DockerRuntime `json:"runtime,omitempty"`
+}
+
+const (
+	RuntimeOrbStack      = "orbstack"
+	RuntimeDockerDesktop = "docker_desktop"
+	RuntimeColima        = "colima"
+	RuntimeOther         = "other"
+)
+
+const (
+	RuntimeRunning = "running"
+	RuntimeStopped = "stopped"
+	RuntimeUnknown = "unknown"
+)
+
+// DockerRuntime is the program that runs the Docker engine and its state.
+type DockerRuntime struct {
+	// Name is one of the Runtime names above.
+	Name string `json:"name"`
+	// State is running, stopped or unknown.
+	State string `json:"state"`
+	// Socket has ~ in place of the home folder.
+	Socket string `json:"socket,omitempty"`
+	// Answers is true when the engine answers GET /_ping.
+	Answers bool `json:"answers"`
 }
 
 // DockerBytes is the size in bytes that a clean-up of unused items frees.
@@ -90,6 +118,52 @@ type DockerBytes struct {
 	Containers int64 `json:"containers"`
 	BuildCache int64 `json:"build_cache"`
 	Total      int64 `json:"total"`
+}
+
+// NFSSourceOrbStack is the source of the mounts with a device that starts
+// with "OrbStack:". Other sources are the host name of the NFS server.
+const NFSSourceOrbStack = "OrbStack"
+
+// NFSInfo is the NFS mount activity for each source. Omitted when the host
+// has no NFS mount, no event and no log reader.
+type NFSInfo struct {
+	// WindowS is the time that the rates cover, 0 to 600.
+	WindowS int `json:"window_s"`
+	// Log is false when no kernel log reader ran in the window. The resets
+	// are then not counted.
+	Log     bool        `json:"log"`
+	Sources []NFSSource `json:"sources,omitempty"`
+}
+
+// NFSSource holds the hourly rates of one NFS server. Each rate is the sum
+// of the last 10 full minutes times 6.
+type NFSSource struct {
+	Source            string `json:"source"`
+	MountsPerH        int    `json:"mounts_per_h"`
+	ResetsPerH        int    `json:"resets_per_h"`
+	NotRespondingPerH int    `json:"not_responding_per_h,omitempty"`
+}
+
+// CrashInfo lists the kernel panic reports of the last 7 days.
+type CrashInfo struct {
+	Panics7d int `json:"panics_7d"`
+	// Panics has 5 entries at most, newest first.
+	Panics []PanicReport `json:"panics,omitempty"`
+	// Error tells why the sampler could not read the reports.
+	Error string `json:"error,omitempty"`
+}
+
+// PanicReport is one kernel panic.
+type PanicReport struct {
+	TS string `json:"ts"`
+	// Message has 200 characters at most.
+	Message   string `json:"message"`
+	Kext      string `json:"kext,omitempty"`
+	UptimeS   int64  `json:"uptime_s,omitempty"`
+	OSVersion string `json:"os_version,omitempty"`
+	Incident  string `json:"incident,omitempty"`
+	// File is the base name of the report file.
+	File string `json:"file,omitempty"`
 }
 
 // SamplerInfo is the health of the sampler itself.

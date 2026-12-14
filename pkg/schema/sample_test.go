@@ -28,6 +28,13 @@ func TestSampleJSONOmit(t *testing.T) {
 		{"volumes empty", DiskSample{Mount: "/"}, nil, []string{`"volumes"`}},
 		{"volumes set", DiskSample{Mount: "/", Volumes: []string{"/Volumes/VM"}}, []string{`"volumes":["/Volumes/VM"]`}, nil},
 		{"mem_pressure_pct nil", HealthInfo{}, nil, []string{"mem_pressure_pct"}},
+		{"nfs crashes nil", HealthInfo{}, nil, []string{`"nfs"`, `"crashes"`}},
+		{"runtime nil", DockerInfo{}, nil, []string{`"runtime"`}},
+		{"nfs sources empty", NFSInfo{}, []string{`"window_s":0`, `"log":false`}, []string{`"sources"`}},
+		{"nfs not_responding zero", NFSSource{Source: "OrbStack"}, nil, []string{"not_responding_per_h"}},
+		{"crashes empty", CrashInfo{}, []string{`"panics_7d":0`}, []string{`"panics"`, `"error"`}},
+		{"panic optional", PanicReport{TS: "t", Message: "m"}, nil, []string{"kext", "uptime_s", "os_version", "incident", "file"}},
+		{"runtime socket empty", DockerRuntime{Name: RuntimeOther, State: RuntimeUnknown}, []string{`"answers":false`}, []string{`"socket"`}},
 		{"mem_pressure_pct zero", HealthInfo{MemPressurePct: &zero}, []string{`"mem_pressure_pct":0`}, nil},
 	}
 	for _, tt := range tests {

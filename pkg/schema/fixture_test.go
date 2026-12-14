@@ -25,6 +25,7 @@ var fixtureOmits = map[string]bool{
 	"agents.idle.items[].session.version": true,
 	"agents.idle.items[].session.model":   true,
 	"health.docker.error":                 true,
+	"health.crashes.error":                true,
 }
 
 func TestFixtureV1(t *testing.T) {
@@ -129,6 +130,15 @@ func TestFixtureHealthBlocks(t *testing.T) {
 		"health.docker.containers", "health.docker.containers_stopped", "health.docker.build_cache",
 		"health.docker.reclaimable.volumes", "health.docker.reclaimable.images",
 		"health.docker.reclaimable.containers", "health.docker.reclaimable.build_cache", "health.docker.reclaimable.total",
+		"health.docker.runtime.name", "health.docker.runtime.state",
+		"health.docker.runtime.socket", "health.docker.runtime.answers",
+		"health.nfs.window_s", "health.nfs.log", "health.nfs.sources[].source",
+		"health.nfs.sources[].mounts_per_h", "health.nfs.sources[].resets_per_h",
+		"health.nfs.sources[].not_responding_per_h",
+		"health.crashes.panics_7d", "health.crashes.panics[].ts", "health.crashes.panics[].message",
+		"health.crashes.panics[].kext", "health.crashes.panics[].uptime_s",
+		"health.crashes.panics[].os_version", "health.crashes.panics[].incident",
+		"health.crashes.panics[].file",
 		"health.sampler.sample_ms", "health.sampler.timeouts_10m", "health.sampler.timeout_collectors",
 		"health.sampler.collectors[].name", "health.sampler.collectors[].tier",
 		"health.sampler.collectors[].took_ms", "health.sampler.collectors[].result",
