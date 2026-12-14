@@ -240,7 +240,9 @@ func TestResolveTokenStdin(t *testing.T) {
 func TestBuildSampleOverlapsWindows(t *testing.T) {
 	opts := options{noPorts: true, noNet: true, noHealth: true, topN: 5}
 	start := time.Now()
-	s := newSampler(opts, nil, false).build(600*time.Millisecond, false)
+	smp := newSampler(opts, nil, false)
+	defer smp.close()
+	s := smp.build(600*time.Millisecond, false)
 	elapsed := time.Since(start)
 	for _, e := range s.Errors {
 		if strings.HasPrefix(e, "disk.IOCounters") {
@@ -256,6 +258,7 @@ func TestBuildSampleOverlapsWindows(t *testing.T) {
 func TestBuildSampleSkipsSlowPorts(t *testing.T) {
 	opts := options{noNet: true, noHealth: true, noProc: true, topN: 5}
 	smp := newSampler(opts, nil, true)
+	defer smp.close()
 	release := make(chan struct{})
 	defer close(release)
 	var calls atomic.Int32
@@ -315,9 +318,12 @@ func TestStartIntervalDefault(t *testing.T) {
 }
 
 func TestBackgroundOptionsDefaults(t *testing.T) {
-	o := backgroundOptions(daemon.StartConfig{NoProcCwd: true, NoAgents: true, NoDocker: true})
+	o := backgroundOptions(daemon.StartConfig{NoProcCwd: true, NoAgents: true, NoDocker: true, NoNFSLog: true})
 	if !o.noDocker {
 		t.Error("noDocker is not set")
+	}
+	if !o.noNFSLog {
+		t.Error("noNFSLog is not set")
 	}
 	if o.topN != collect.DefaultProcTopN {
 		t.Errorf("topN = %d, want %d", o.topN, collect.DefaultProcTopN)
@@ -349,7 +355,9 @@ func BenchmarkSampleBytes(b *testing.B) {
 		b.Run(fmt.Sprintf("top-n=%d", n), func(b *testing.B) {
 			var rows, raw, gz int
 			for i := 0; i < b.N; i++ {
-				s := newSampler(options{topN: n, procScanMax: collect.DefaultProcScanMax}, nil, false).build(collect.SampleWindow, false)
+				smp := newSampler(options{topN: n, procScanMax: collect.DefaultProcScanMax}, nil, false)
+				s := smp.build(collect.SampleWindow, false)
+				smp.close()
 				var buf bytes.Buffer
 				if err := writeJSON(&buf, s); err != nil {
 					b.Fatal(err)
@@ -385,6 +393,7 @@ func BenchmarkBuildSampleAgents(b *testing.B) {
 				defer ag.close()
 			}
 			smp := newSampler(options{topN: 40, procScanMax: collect.DefaultProcScanMax, noPorts: true}, ag, true)
+			defer smp.close()
 			smp.build(collect.SampleWindow, false) // warm the cache
 			var raw, gz int
 			b.ResetTimer()
@@ -408,7 +417,9 @@ func BenchmarkBuildSampleAgents(b *testing.B) {
 
 func TestBuildSampleHealthHasSampler(t *testing.T) {
 	opts := options{noNet: true, noDisk: true, noDocker: true, topN: 5}
-	s := newSampler(opts, nil, false).build(50*time.Millisecond, false)
+	smp := newSampler(opts, nil, false)
+	defer smp.close()
+	s := smp.build(50*time.Millisecond, false)
 	if s.Health == nil || s.Health.Sampler == nil {
 		t.Fatalf("health = %+v, want a sampler block", s.Health)
 	}
@@ -438,6 +449,7 @@ func TestBuildSampleHealthHasSampler(t *testing.T) {
 func TestBuildSampleHealthLate(t *testing.T) {
 	opts := options{noNet: true, noDisk: true, noProc: true, noPorts: true, noDocker: true}
 	smp := newSampler(opts, nil, false)
+	defer smp.close()
 	release := make(chan struct{})
 	defer close(release)
 	smp.health = tier.NewRunner("health", tier.Options{Wait: 50 * time.Millisecond}, func(context.Context) (schema.HealthInfo, []string) {
@@ -456,6 +468,7 @@ func TestBuildSampleHealthLate(t *testing.T) {
 func TestBuildSampleDockerBlock(t *testing.T) {
 	opts := options{noNet: true, noDisk: true, noProc: true, noPorts: true, noDocker: true}
 	smp := newSampler(opts, nil, false)
+	defer smp.close()
 	smp.docker = tier.NewRunner("docker", tier.Options{Wait: time.Second}, func(context.Context) (schema.DockerInfo, []string) {
 		return schema.DockerInfo{Error: "permission denied"}, nil
 	})

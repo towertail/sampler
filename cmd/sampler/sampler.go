@@ -2,12 +2,15 @@ package main
 
 import (
 	"context"
+	"errors"
 	"os"
+	"runtime"
 	"sync"
 	"sync/atomic"
 	"time"
 
 	"github.com/towertail/sampler/internal/collect"
+	"github.com/towertail/sampler/internal/daemon"
 	"github.com/towertail/sampler/internal/tier"
 	"github.com/towertail/sampler/pkg/schema"
 )
@@ -23,6 +26,18 @@ const (
 	dockerEvery = 60 * time.Second
 	// mountsWait is the longest time that one sample waits for the mount count.
 	mountsWait = time.Second
+	// nfsEvery is the gap between two mount table reads in stream mode.
+	nfsEvery = 10 * time.Second
+	// nfsShowLimit cancels one `log show` run of --once mode.
+	nfsShowLimit = 10 * time.Second
+)
+
+// startNFSLog, readNFSLog and nfsLogSupported are replaced in tests, so
+// that no test runs the real log command.
+var (
+	startNFSLog     = collect.StartNFSLog
+	readNFSLog      = collect.ReadNFSLog
+	nfsLogSupported = runtime.GOOS == "darwin"
 )
 
 // procResult is the value of the procs runner. The agents run in it, as
@@ -50,13 +65,30 @@ type sampler struct {
 	mounts *tier.Runner[schema.MountInfo]
 	docker *tier.Runner[schema.DockerInfo]
 	log    *tier.Log
+
+	// stream is true for loops. persist keeps the NFS state on disk, for
+	// the one-shot mode.
+	stream  bool
+	persist bool
+	// nfs counts the NFS mounts and resets. It is nil with noHealth.
+	nfs *collect.NFSActivity
+	// nfsLog is the log stream child of loops. nfsLogErr is its start error.
+	nfsLog    *collect.NFSLog
+	nfsLogErr error
+	// nfsShow reads the log in one-shot mode.
+	nfsShow *tier.Runner[time.Time]
+	// nfsStop ends the mount watch, the log child and the log read.
+	nfsStop context.CancelFunc
+	nfsCtx  context.Context
+	nfsWG   sync.WaitGroup
+	nfsHome daemon.Home
 }
 
 // newSampler returns a sampler. A nil ag leaves out the agents block.
 // stream is true for loops: the ports runner then runs every
 // opts.portsInterval, and the samples between repeat its last value.
 func newSampler(opts options, ag *agentState, stream bool) *sampler {
-	s := &sampler{opts: opts, ag: ag, log: tier.NewLog()}
+	s := &sampler{opts: opts, ag: ag, log: tier.NewLog(), stream: stream, persist: !stream}
 	o := tier.Options{Wait: tier2Wait}
 	if !opts.noProc {
 		s.procs = tier.NewRunner("procs", o, s.runProcs)
@@ -84,8 +116,95 @@ func newSampler(opts options, ag *agentState, stream bool) *sampler {
 		if !opts.noDocker {
 			s.docker = newDockerRunner(stream)
 		}
+		s.startNFS()
 	}
 	return s
+}
+
+// startNFS starts the mount watch and the log child in stream mode. In
+// one-shot mode it loads the state of the last run.
+func (s *sampler) startNFS() {
+	s.nfs = collect.NewNFSActivity()
+	s.nfsCtx, s.nfsStop = context.WithCancel(context.Background())
+	if s.stream {
+		s.nfs.Poll(time.Now())
+		go s.nfs.Watch(s.nfsCtx, nfsEvery)
+		if !s.opts.noNFSLog {
+			s.nfsLog, s.nfsLogErr = startNFSLog(s.nfsCtx, s.nfs)
+		}
+		return
+	}
+	s.nfsHome = nfsStateHome()
+	if f, err := s.nfsHome.LoadNFSState(); err == nil {
+		_ = s.nfs.Load(f, time.Now())
+		f.Close()
+	}
+	if !s.opts.noNFSLog && nfsLogSupported {
+		s.nfsShow = tier.NewRunner("nfs_log", tier.Options{Wait: nfsShowLimit, Limit: nfsShowLimit}, s.showNFSLog)
+	}
+}
+
+// showNFSLog reads the kernel log since the last read. It does nothing
+// when the last try is less than a minute old.
+func (s *sampler) showNFSLog(ctx context.Context) (time.Time, []string) {
+	s.nfsWG.Add(1)
+	defer s.nfsWG.Done()
+	ctx, cancel := context.WithCancel(ctx)
+	defer cancel()
+	defer context.AfterFunc(s.nfsCtx, cancel)()
+	since, ok := s.nfs.LogDue(time.Now())
+	if !ok {
+		return time.Time{}, nil
+	}
+	last, err := readNFSLog(ctx, since, s.nfs)
+	s.nfs.LogDone(since, last, err == nil)
+	if err != nil {
+		return last, []string{"nfs_log: " + err.Error()}
+	}
+	return last, nil
+}
+
+// close stops the NFS work. In one-shot mode it saves the NFS state.
+func (s *sampler) close() {
+	if s.nfsStop != nil {
+		s.nfsStop()
+	}
+	s.nfsLog.Stop()
+	s.nfsWG.Wait()
+	if s.persist && s.nfs != nil {
+		_ = s.nfsHome.SaveNFSState(s.nfs.Save)
+	}
+}
+
+// nfsBlock reads the mount table (one-shot mode) and the log, and returns
+// the NFS block and the error lines.
+func (s *sampler) nfsBlock(now time.Time) (*schema.NFSInfo, []string) {
+	errs := s.track("nfs_mounts", func() []string {
+		if s.stream {
+			return s.nfs.Errs()
+		}
+		return s.nfs.Poll(now)
+	})
+	var res tier.Result[time.Time]
+	if s.nfsShow != nil {
+		res = s.nfsShow.Get(now)
+		tier.RecordResult(s.log, "nfs_log", 2, res, now)
+		errs = append(errs, res.Errs...)
+	}
+	info := s.nfs.Info(now)
+	switch {
+	case s.opts.noNFSLog:
+		s.off("nfs_log", 2)
+	case s.nfsLogErr != nil && !errors.Is(s.nfsLogErr, errors.ErrUnsupported):
+		s.log.Record("nfs_log", 2, 0, schema.RunError, now)
+		errs = append(errs, "nfs_log: "+s.nfsLogErr.Error())
+	case s.nfsLog != nil && info != nil && info.Log:
+		s.log.Record("nfs_log", 2, 0, schema.RunOK, now)
+	case s.nfsLog != nil:
+		s.log.Record("nfs_log", 2, 0, schema.RunError, now)
+		errs = append(errs, "nfs_log: reader stopped")
+	}
+	return info, errs
 }
 
 // newDockerRunner returns nil when the host has no Docker socket.
@@ -259,6 +378,11 @@ func (s *sampler) build(window time.Duration, noProcCwd bool) schema.Sample {
 			}
 		} else if s.opts.noDocker {
 			s.off("docker", 2)
+		}
+		if s.nfs != nil {
+			var errs []string
+			hv.NFS, errs = s.nfsBlock(now)
+			allErrs = append(allErrs, errs...)
 		}
 		info := s.log.Info(time.Now(), time.Since(now))
 		hv.Sampler = &info

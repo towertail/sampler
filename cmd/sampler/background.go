@@ -71,6 +71,7 @@ func startFlags() []cli.Flag {
 		&cli.BoolFlag{Name: "no-proc-cwd", Usage: "do not send the working folder and repo of processes"},
 		&cli.BoolFlag{Name: "no-agents", Usage: "do not attribute processes to AI sessions"},
 		&cli.BoolFlag{Name: "no-docker", Usage: "skip the Docker usage in the health block"},
+		&cli.BoolFlag{Name: "no-nfs-log", Usage: "do not read the kernel log for NFS events"},
 		&cli.StringFlag{Name: "boot", Usage: "reboot entry: auto, linger, launchagent, cron or none (default: the saved one, else auto)"},
 		&cli.BoolFlag{Name: "foreground", Usage: "run in this process and not in the background"},
 		homeFlag(),
@@ -122,6 +123,9 @@ func loadStartConfig(ctx context.Context, c *cli.Command, h daemon.Home) (daemon
 		if c.IsSet("no-docker") && saved.NoDocker != c.Bool("no-docker") {
 			saved.NoDocker, changed = c.Bool("no-docker"), true
 		}
+		if c.IsSet("no-nfs-log") && saved.NoNFSLog != c.Bool("no-nfs-log") {
+			saved.NoNFSLog, changed = c.Bool("no-nfs-log"), true
+		}
 		if tokErr == nil && changed {
 			if err := h.SaveConfig(saved); err != nil {
 				return saved, "", err
@@ -141,6 +145,7 @@ func loadStartConfig(ctx context.Context, c *cli.Command, h daemon.Home) (daemon
 		cfg.NoProcCwd = saved.NoProcCwd
 		cfg.NoAgents = saved.NoAgents
 		cfg.NoDocker = saved.NoDocker
+		cfg.NoNFSLog = saved.NoNFSLog
 		if cfg.Endpoint == "" {
 			cfg.Endpoint = saved.Endpoint
 		}
@@ -153,6 +158,9 @@ func loadStartConfig(ctx context.Context, c *cli.Command, h daemon.Home) (daemon
 	}
 	if c.IsSet("no-docker") {
 		cfg.NoDocker = c.Bool("no-docker")
+	}
+	if c.IsSet("no-nfs-log") {
+		cfg.NoNFSLog = c.Bool("no-nfs-log")
 	}
 	if cfg.Endpoint == "" {
 		return cfg, "", &exitError{code: 2, msg: "--endpoint required"}
@@ -329,7 +337,9 @@ func runForeground(ctx context.Context, c *cli.Command, h daemon.Home, b bootMan
 		pcfg.AgentDetail = ag.detailFn(sw)
 	}
 	pcfg.Cleanup, pcfg.CleanupPolicy = cleanupPush(h, log)
-	err = runPush(ctx, pcfg, sw.sampleFn(newSampler(opts, ag, true)), h, b, log)
+	smp := newSampler(opts, ag, true)
+	defer smp.close()
+	err = runPush(ctx, pcfg, sw.sampleFn(smp), h, b, log)
 	fmt.Fprintln(log, "stop")
 	return err
 }
@@ -344,6 +354,7 @@ func backgroundOptions(cfg daemon.StartConfig) options {
 		noProcCwd:     cfg.NoProcCwd,
 		noAgents:      cfg.NoAgents,
 		noDocker:      cfg.NoDocker,
+		noNFSLog:      cfg.NoNFSLog,
 	}
 }
 

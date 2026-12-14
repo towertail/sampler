@@ -735,7 +735,7 @@ One JSON object per sample. Newline-delimited in streaming mode. Fields are stab
       - `answers`: `true` when `GET /_ping` of the engine works.
   - `nfs`: the NFS mount activity for each source. Omitted when the host has no NFS mount, no event and no kernel log reader, and with `--no-health`. The sampler keeps a ring of 10 one-minute buckets for each source. A rate is the sum of the last 10 full minutes times 6, so it changes at most one time each minute. The sampler sends no path.
     - `window_s`: the time that the rates cover, from 0 to 600.
-    - `log`: `false` when no kernel log reader ran in the window. `resets_per_h` and `not_responding_per_h` are then not counted. A reader runs when `--no-nfs-log` is off: a `log stream` child in `stream` and `push` mode (it restarts after 1 min, at most 6 times in 1 h), and `log show` in `--once` mode (at most one time each 60 s, with a limit of 10 s).
+    - `log`: `false` when no kernel log reader ran in the window. `resets_per_h` and `not_responding_per_h` are then not counted. A reader runs when `--no-nfs-log` is off: a `log stream` child in `stream` and `push` mode (it restarts after 1 min, at most 6 starts in 1 h), and `log show` in `--once` mode (at most one time each 60 s, with a limit of 10 s).
     - `sources[]`: one row for each NFS server. `source` is `OrbStack` for a device that starts with `OrbStack:`. For `host:/path` it is `host`. Omitted when there is no row.
     - `sources[].mounts_per_h`: the NFS mounts that the mount table adds, plus the failed mirror mounts in the kernel log.
     - `sources[].resets_per_h`: the failed mirror mounts with error 54 or 32 (connection resets).

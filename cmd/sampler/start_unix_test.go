@@ -258,6 +258,53 @@ func TestStartSavesNoDocker(t *testing.T) {
 	}
 }
 
+func TestStartSavesNoNFSLog(t *testing.T) {
+	setBoot(t, &fakeBoot{})
+	fakeDetach(t, 3)
+	setStdin(t, strings.NewReader("tok\n"))
+	dir := newHomeDir(t)
+	h := daemon.NewHome(dir)
+	saved := func() daemon.StartConfig {
+		cfg, err := h.LoadConfig()
+		if err != nil {
+			t.Fatal(err)
+		}
+		return cfg
+	}
+
+	args := []string{"start", "--endpoint", "https://x.test", "--token-file", "-", "--boot", "none", "--home", dir}
+	if code, _, stderr := runArgs(args...); code != 0 {
+		t.Fatalf("code = %d, stderr = %q", code, stderr)
+	}
+	if saved().NoNFSLog {
+		t.Fatal("the NFS log is on by default")
+	}
+	if code, _, stderr := runArgs("start", "--no-nfs-log", "--home", dir); code != 0 {
+		t.Fatalf("code = %d, stderr = %q", code, stderr)
+	}
+	if !saved().NoNFSLog {
+		t.Fatal("--no-nfs-log: not saved")
+	}
+	if b, _ := os.ReadFile(h.ConfigPath()); !strings.Contains(string(b), `"no_nfs_log": true`) {
+		t.Fatalf("config = %s", b)
+	}
+
+	// A new config from flags keeps the saved value.
+	setStdin(t, strings.NewReader("tok2\n"))
+	if code, _, stderr := runArgs(args...); code != 0 {
+		t.Fatalf("code = %d, stderr = %q", code, stderr)
+	}
+	if !saved().NoNFSLog {
+		t.Fatal("new config lost the saved value")
+	}
+	if code, _, stderr := runArgs("start", "--no-nfs-log=false", "--home", dir); code != 0 {
+		t.Fatalf("code = %d, stderr = %q", code, stderr)
+	}
+	if saved().NoNFSLog {
+		t.Fatal("--no-nfs-log=false: still on")
+	}
+}
+
 func TestStartEmptyTokenFails(t *testing.T) {
 	setBoot(t, &fakeBoot{})
 	setStdin(t, strings.NewReader("\n"))
@@ -606,7 +653,9 @@ func TestPushAppliesProcCwdFromReply(t *testing.T) {
 	var smu sync.Mutex
 	var samples []schema.Sample
 	var offAtStart []bool
-	fn := sw.sampleFn(newSampler(options{noPorts: true, topN: 20, procScanMax: collect.DefaultProcScanMax}, nil, true))
+	smp := newSampler(options{noPorts: true, topN: 20, procScanMax: collect.DefaultProcScanMax}, nil, true)
+	defer smp.close()
+	fn := sw.sampleFn(smp)
 	cfg := push.Config{
 		Endpoint: srv.URL, Token: "tok", Interval: 300 * time.Millisecond,
 		FlushInterval: 10 * time.Millisecond, BatchSize: 1, OnProcCwd: sw.Apply,
@@ -751,7 +800,9 @@ func TestPushSamplesHaveAgents(t *testing.T) {
 	ag := newAgentState(true, false)
 	defer ag.close()
 	sw := newProcCwdSwitch(false, nil, io.Discard)
-	fn := sw.sampleFn(newSampler(options{noPorts: true, topN: 20, procScanMax: collect.DefaultProcScanMax}, ag, true))
+	smp := newSampler(options{noPorts: true, topN: 20, procScanMax: collect.DefaultProcScanMax}, ag, true)
+	defer smp.close()
+	fn := sw.sampleFn(smp)
 	ctx, cancel := context.WithCancel(context.Background())
 	done := make(chan struct{})
 	go func() {

@@ -5,6 +5,7 @@ import (
 	"compress/gzip"
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"io"
 	"net/http"
@@ -15,6 +16,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/towertail/sampler/internal/collect"
 	"github.com/towertail/sampler/internal/daemon"
 	"github.com/towertail/sampler/internal/proctree"
 	"github.com/towertail/sampler/internal/push"
@@ -34,6 +36,13 @@ func TestMain(m *testing.M) {
 		panic(err)
 	}
 	agentsCacheHome = func() daemon.Home { return daemon.NewHome(home) }
+	nfsStateHome = func() daemon.Home { return daemon.NewHome(home) }
+	startNFSLog = func(context.Context, collect.NFSLogSink) (*collect.NFSLog, error) {
+		return nil, errors.ErrUnsupported
+	}
+	readNFSLog = func(context.Context, time.Time, collect.NFSLogSink) (time.Time, error) {
+		return time.Time{}, nil
+	}
 	code := m.Run()
 	os.RemoveAll(home)
 	os.Exit(code)

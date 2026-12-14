@@ -77,6 +77,22 @@ func (h Home) SaveAgentsCache(write func(io.Writer) error) error {
 	return h.write(h.AgentsCachePath(), buf.Bytes())
 }
 
+// NFSStatePath is the file of the one-shot NFS activity state.
+func (h Home) NFSStatePath() string { return filepath.Join(h.Dir, "nfs.state.json") }
+
+// LoadNFSState opens the NFS activity state. It returns os.ErrNotExist
+// when no state was saved.
+func (h Home) LoadNFSState() (io.ReadCloser, error) { return os.Open(h.NFSStatePath()) }
+
+// SaveNFSState replaces the NFS activity state with what write writes.
+func (h Home) SaveNFSState(write func(io.Writer) error) error {
+	var buf bytes.Buffer
+	if err := write(&buf); err != nil {
+		return err
+	}
+	return h.write(h.NFSStatePath(), buf.Bytes())
+}
+
 // StartConfig is the saved config of `start`. It holds no token.
 type StartConfig struct {
 	Endpoint      string        `json:"endpoint"`
@@ -95,6 +111,9 @@ type StartConfig struct {
 	// NoDocker stops the Docker usage in the health block. An old file
 	// without the key reads Docker.
 	NoDocker bool `json:"no_docker,omitempty"`
+	// NoNFSLog stops the kernel log reader of the NFS activity. An old file
+	// without the key reads the log.
+	NoNFSLog bool `json:"no_nfs_log,omitempty"`
 }
 
 func (h Home) SaveConfig(c StartConfig) error {

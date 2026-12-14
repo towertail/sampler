@@ -29,6 +29,7 @@ type options struct {
 	noPorts       bool
 	noHealth      bool
 	noDocker      bool
+	noNFSLog      bool
 	noProcCwd     bool
 	noAgents      bool
 	topN          int
@@ -65,6 +66,9 @@ type exitError struct {
 }
 
 func (e *exitError) Error() string { return e.msg }
+
+// nfsStateHome returns the folder of the one-shot NFS state. Tests replace it.
+var nfsStateHome = func() daemon.Home { return daemon.NewHome("") }
 
 func newCLI(stdout, stderr io.Writer) *cli.Command {
 	return &cli.Command{
@@ -158,7 +162,9 @@ func newCLI(stdout, stderr io.Writer) *cli.Command {
 						pcfg.AgentDetail = ag.detailFn(sw)
 					}
 					pcfg.Cleanup, pcfg.CleanupPolicy = cleanupPush(daemon.NewHome(""), stderr)
-					return runPush(ctx, pcfg, sw.sampleFn(newSampler(opts, ag, true)), daemon.Home{}, nil, stderr)
+					smp := newSampler(opts, ag, true)
+					defer smp.close()
+					return runPush(ctx, pcfg, sw.sampleFn(smp), daemon.Home{}, nil, stderr)
 				},
 			},
 			{
@@ -252,6 +258,7 @@ func metricGatingFlags() []cli.Flag {
 		&cli.BoolFlag{Name: "no-ports", Usage: "skip per-process ports collection"},
 		&cli.BoolFlag{Name: "no-health", Usage: "skip host health collection"},
 		&cli.BoolFlag{Name: "no-docker", Usage: "skip the Docker usage in the health block"},
+		&cli.BoolFlag{Name: "no-nfs-log", Usage: "do not read the kernel log for NFS events"},
 		&cli.BoolFlag{Name: "no-proc-cwd", Usage: "do not send the working folder and repo of processes"},
 		&cli.BoolFlag{Name: "no-agents", Usage: "do not attribute processes to AI sessions"},
 		&cli.IntFlag{Name: "top-n", Value: collect.DefaultProcTopN, Usage: "top-N cap for process list"},
@@ -269,6 +276,7 @@ func gatingFromCmd(c *cli.Command) options {
 		noPorts:       c.Bool("no-ports"),
 		noHealth:      c.Bool("no-health"),
 		noDocker:      c.Bool("no-docker"),
+		noNFSLog:      c.Bool("no-nfs-log"),
 		noProcCwd:     c.Bool("no-proc-cwd"),
 		noAgents:      c.Bool("no-agents"),
 		topN:          c.Int("top-n"),
@@ -301,8 +309,11 @@ func runRoot(ctx context.Context, c *cli.Command, stdout io.Writer) error {
 
 // runSelfCheck collects one sample without ports, discards it and prints ok.
 func runSelfCheck(w io.Writer) {
-	opts := options{procScanMax: collect.DefaultProcScanMax, noPorts: true, noDocker: true}
-	_ = newSampler(opts, nil, false).build(50*time.Millisecond, false)
+	opts := options{procScanMax: collect.DefaultProcScanMax, noPorts: true, noDocker: true, noNFSLog: true}
+	smp := newSampler(opts, nil, false)
+	smp.persist = false
+	_ = smp.build(50*time.Millisecond, false)
+	smp.close()
 	fmt.Fprintln(w, "ok")
 }
 
@@ -318,8 +329,10 @@ func runOnce(opts options, stdout io.Writer) error {
 	if !opts.noAgents {
 		ag = newAgentState(false, true)
 	}
-	s := newSampler(opts, ag, false).build(collect.SampleWindow, opts.noProcCwd)
+	smp := newSampler(opts, ag, false)
+	s := smp.build(collect.SampleWindow, opts.noProcCwd)
 	err := writeJSON(stdout, s)
+	smp.close()
 	if ag != nil {
 		ag.close()
 	}
@@ -364,6 +377,7 @@ func runStream(ctx context.Context, opts options, stdout io.Writer) error {
 	// The ports runner runs every ports-interval. The ticks between
 	// repeat its snapshot, so a new client gets data within one tick.
 	smp := newSampler(opts, ag, true)
+	defer smp.close()
 
 	// Emit the first sample immediately.
 	s := smp.build(collect.SampleWindow, opts.noProcCwd)
