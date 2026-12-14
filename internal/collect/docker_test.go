@@ -175,6 +175,9 @@ func TestFindDockerSkipsRegularFile(t *testing.T) {
 }
 
 func TestRuntimeOf(t *testing.T) {
+	if runtime.GOOS == "windows" {
+		t.Skip("no Docker socket on Windows")
+	}
 	home := "/home/u"
 	tests := map[string]string{
 		home + "/.orbstack/run/docker.sock":   schema.RuntimeOrbStack,
@@ -214,6 +217,9 @@ func failOrb(t *testing.T) orbStatus {
 }
 
 func TestDockerRuntimePing(t *testing.T) {
+	if runtime.GOOS == "windows" {
+		t.Skip("no Docker socket on Windows")
+	}
 	d := serveDocker(t, http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		if r.URL.Path != "/_ping" {
 			http.NotFound(w, r)
@@ -257,6 +263,9 @@ func TestDockerRuntimeOrbUnknown(t *testing.T) {
 }
 
 func TestDockerRuntimeNoSocketStopped(t *testing.T) {
+	if runtime.GOOS == "windows" {
+		t.Skip("no Docker socket on Windows")
+	}
 	d := newDocker(shortSock(t), "", schema.RuntimeOther, nil)
 	if rt := d.Runtime(context.Background()); rt.State != schema.RuntimeStopped || rt.Answers {
 		t.Errorf("runtime = %+v", rt)
@@ -307,6 +316,9 @@ func TestFindDockerOrbStackStopped(t *testing.T) {
 }
 
 func TestFindOrb(t *testing.T) {
+	if runtime.GOOS == "windows" {
+		t.Skip("no Docker socket on Windows")
+	}
 	home := "/home/u"
 	exec := func(paths ...string) func(string) (fs.FileInfo, error) {
 		return func(p string) (fs.FileInfo, error) {
