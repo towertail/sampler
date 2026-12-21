@@ -52,6 +52,8 @@ var (
 	startWait = 10 * time.Second
 	// detach starts the sampler process in the background. Tests replace it.
 	detach = daemon.Detach
+	// terminate stops the process that holds the lock. Tests replace it.
+	terminate = daemon.Home.Terminate
 	// joinCall and machineID are replaced in tests.
 	joinCall  = push.Join
 	machineID = collect.MachineID
@@ -65,18 +67,21 @@ func startFlags() []cli.Flag {
 		&cli.StringFlag{Name: "join", Usage: "one-use join token: trade it for a sampler token"},
 		&cli.StringFlag{Name: "name", Usage: "host name for --join (default: the host name)"},
 		&cli.DurationFlag{Name: "interval", Value: defaultEvery, Usage: "sample cadence"},
-		&cli.BoolFlag{Name: "allow-control", Usage: "allow server-issued control messages (kill_process, with children)"},
-		&cli.BoolFlag{Name: "allow-disk-scan", Usage: "allow server-issued disk scans (disk_scan)"},
+		&cli.BoolFlag{Name: "allow-control", Usage: "allow server-issued control messages (kill_process, with children)" + savedNote},
+		&cli.BoolFlag{Name: "allow-disk-scan", Usage: "allow server-issued disk scans (disk_scan)" + savedNote},
 		&cli.BoolFlag{Name: "insecure", Usage: "accept self-signed TLS certs"},
-		&cli.BoolFlag{Name: "no-proc-cwd", Usage: "do not send the working folder and repo of processes"},
-		&cli.BoolFlag{Name: "no-agents", Usage: "do not attribute processes to AI sessions"},
-		&cli.BoolFlag{Name: "no-docker", Usage: "skip the Docker usage in the health block"},
-		&cli.BoolFlag{Name: "no-nfs-log", Usage: "do not read the kernel log for NFS events"},
+		&cli.BoolFlag{Name: "no-proc-cwd", Usage: "do not send the working folder and repo of processes" + savedNote},
+		&cli.BoolFlag{Name: "no-agents", Usage: "do not attribute processes to AI sessions" + savedNote},
+		&cli.BoolFlag{Name: "no-docker", Usage: "skip the Docker usage in the health block" + savedNote},
+		&cli.BoolFlag{Name: "no-nfs-log", Usage: "do not read the kernel log for NFS events" + savedNote},
 		&cli.StringFlag{Name: "boot", Usage: "reboot entry: auto, linger, launchagent, cron or none (default: the saved one, else auto)"},
 		&cli.BoolFlag{Name: "foreground", Usage: "run in this process and not in the background"},
 		homeFlag(),
 	}
 }
+
+// savedNote ends the help of the flags that start saves.
+const savedNote = "; without --endpoint it changes the saved value (also =false) and restarts a running sampler"
 
 func homeFlag() cli.Flag {
 	return &cli.StringFlag{Name: "home", Hidden: true, Usage: "sampler folder (default ~/.towertail)"}
@@ -89,7 +94,7 @@ func runStart(ctx context.Context, c *cli.Command) error {
 		return errUnsupported
 	}
 	h := daemon.NewHome(c.String("home"))
-	cfg, token, err := loadStartConfig(ctx, c, h)
+	cfg, token, changed, err := loadStartConfig(ctx, c, h)
 	if err != nil {
 		return err
 	}
@@ -98,42 +103,48 @@ func runStart(ctx context.Context, c *cli.Command) error {
 	if c.Bool("foreground") {
 		return runForeground(ctx, c, h, b, cfg, token)
 	}
-	return startBackground(ctx, c, h, b, cfg)
+	return startBackground(ctx, c, h, b, cfg, changed)
 }
 
 // loadStartConfig saves the config and the token from the flags. Without
-// flags it loads the saved ones.
-func loadStartConfig(ctx context.Context, c *cli.Command, h daemon.Home) (daemon.StartConfig, string, error) {
+// flags it loads the saved ones. changed tells that a flag changed a
+// saved setting.
+func loadStartConfig(ctx context.Context, c *cli.Command, h daemon.Home) (cfg daemon.StartConfig, token string, changed bool, err error) {
 	saved, savedErr := h.LoadConfig()
 	if !c.IsSet("endpoint") && !c.IsSet("token-file") && !c.IsSet("join") {
 		token, tokErr := h.LoadToken()
 		if errors.Is(savedErr, os.ErrNotExist) || errors.Is(tokErr, os.ErrNotExist) {
-			return saved, "", &exitError{code: 2, msg: "not set up: run start with --endpoint and --token-file"}
+			return saved, "", false, &exitError{code: 2, msg: "not set up: run start with --endpoint and --token-file"}
 		}
 		if savedErr != nil {
-			return saved, "", savedErr
+			return saved, "", false, savedErr
 		}
-		changed := false
-		if c.IsSet("no-proc-cwd") && saved.NoProcCwd != c.Bool("no-proc-cwd") {
-			saved.NoProcCwd, changed = c.Bool("no-proc-cwd"), true
-		}
-		if c.IsSet("no-agents") && saved.NoAgents != c.Bool("no-agents") {
-			saved.NoAgents, changed = c.Bool("no-agents"), true
-		}
-		if c.IsSet("no-docker") && saved.NoDocker != c.Bool("no-docker") {
-			saved.NoDocker, changed = c.Bool("no-docker"), true
-		}
-		if c.IsSet("no-nfs-log") && saved.NoNFSLog != c.Bool("no-nfs-log") {
-			saved.NoNFSLog, changed = c.Bool("no-nfs-log"), true
-		}
-		if tokErr == nil && changed {
-			if err := h.SaveConfig(saved); err != nil {
-				return saved, "", err
+		for _, f := range []struct {
+			name string
+			v    *bool
+		}{
+			{"allow-control", &saved.AllowControl},
+			{"allow-disk-scan", &saved.AllowDiskScan},
+			{"no-proc-cwd", &saved.NoProcCwd},
+			{"no-agents", &saved.NoAgents},
+			{"no-docker", &saved.NoDocker},
+			{"no-nfs-log", &saved.NoNFSLog},
+		} {
+			if c.IsSet(f.name) && *f.v != c.Bool(f.name) {
+				*f.v, changed = c.Bool(f.name), true
 			}
 		}
-		return saved, token, tokErr
+		if tokErr != nil {
+			return saved, token, false, tokErr
+		}
+		if changed {
+			if err := h.SaveConfig(saved); err != nil {
+				return saved, "", false, err
+			}
+		}
+		return saved, token, changed, nil
 	}
-	cfg := daemon.StartConfig{
+	cfg = daemon.StartConfig{
 		Endpoint:      c.String("endpoint"),
 		Interval:      c.Duration("interval"),
 		AllowControl:  c.Bool("allow-control"),
@@ -163,30 +174,26 @@ func loadStartConfig(ctx context.Context, c *cli.Command, h daemon.Home) (daemon
 		cfg.NoNFSLog = c.Bool("no-nfs-log")
 	}
 	if cfg.Endpoint == "" {
-		return cfg, "", &exitError{code: 2, msg: "--endpoint required"}
+		return cfg, "", false, &exitError{code: 2, msg: "--endpoint required"}
 	}
-	var (
-		token string
-		err   error
-	)
 	if c.IsSet("join") {
 		if c.IsSet("token-file") {
-			return cfg, "", &exitError{code: 2, msg: "use --join or --token-file, not both"}
+			return cfg, "", false, &exitError{code: 2, msg: "use --join or --token-file, not both"}
 		}
 		token, err = joinHost(ctx, c, &cfg)
 	} else {
 		token, err = resolveToken(c, stdin)
 	}
 	if err != nil {
-		return cfg, "", &exitError{code: 2, msg: err.Error()}
+		return cfg, "", false, &exitError{code: 2, msg: err.Error()}
 	}
 	if err := h.SaveConfig(cfg); err != nil {
-		return cfg, "", err
+		return cfg, "", false, err
 	}
 	if err := h.SaveToken(token); err != nil {
-		return cfg, "", err
+		return cfg, "", false, err
 	}
-	return cfg, token, nil
+	return cfg, token, false, nil
 }
 
 // joinHost trades the join token for a sampler token. A new endpoint
@@ -252,10 +259,19 @@ func ensureBoot(ctx context.Context, c *cli.Command, h daemon.Home, b bootManage
 	return cfg
 }
 
-func startBackground(ctx context.Context, c *cli.Command, h daemon.Home, b bootManager, cfg daemon.StartConfig) error {
+// startBackground starts the sampler. When it runs and changed is true,
+// it stops the sampler and starts it again with the saved config.
+func startBackground(ctx context.Context, c *cli.Command, h daemon.Home, b bootManager, cfg daemon.StartConfig, changed bool) error {
+	verb := "started"
 	if pid, ok := h.Running(); ok {
-		fmt.Fprintf(c.Root().Writer, "already running, pid %d\n", pid)
-		return nil
+		if !changed {
+			fmt.Fprintf(c.Root().Writer, "already running, pid %d\n", pid)
+			return nil
+		}
+		if err := stopRunning(ctx, c, h, b, cfg.Boot); err != nil {
+			return err
+		}
+		verb = "restarted"
 	}
 	// The service runs the sampler with the limits of its entry, for example ProcessType on macOS.
 	if strings.Contains(cfg.Boot, "linger") || strings.Contains(cfg.Boot, "launchagent") {
@@ -263,7 +279,7 @@ func startBackground(ctx context.Context, c *cli.Command, h daemon.Home, b bootM
 		if err == nil {
 			var pid int
 			if pid, err = h.WaitRunning(startWait); err == nil {
-				fmt.Fprintf(c.Root().Writer, "started, pid %d\n", pid)
+				fmt.Fprintf(c.Root().Writer, "%s, pid %d\n", verb, pid)
 				return nil
 			}
 		}
@@ -281,7 +297,7 @@ func startBackground(ctx context.Context, c *cli.Command, h daemon.Home, b bootM
 	if err != nil {
 		return err
 	}
-	fmt.Fprintf(c.Root().Writer, "started, pid %d\n", pid)
+	fmt.Fprintf(c.Root().Writer, "%s, pid %d\n", verb, pid)
 	return nil
 }
 
@@ -387,8 +403,7 @@ func runPush(ctx context.Context, cfg push.Config, sampleFn push.SampleFn, h dae
 	return nil
 }
 
-// runStop stops the running sampler. In linger mode it stops the unit
-// first.
+// runStop stops the running sampler.
 func runStop(ctx context.Context, c *cli.Command) error {
 	if runtime.GOOS == "windows" {
 		return errUnsupported
@@ -398,16 +413,23 @@ func runStop(ctx context.Context, c *cli.Command) error {
 		fmt.Fprintln(c.Root().Writer, "not running")
 		return nil
 	}
-	if cfg, err := h.LoadConfig(); err == nil && strings.Contains(cfg.Boot, "linger") {
-		if err := newBoot(h).StopService(ctx); err != nil {
-			fmt.Fprintf(c.Root().ErrWriter, "warning: systemd stop: %v\n", err)
-		}
-	}
-	if err := h.Terminate(stopWait); err != nil {
+	cfg, _ := h.LoadConfig()
+	if err := stopRunning(ctx, c, h, newBoot(h), cfg.Boot); err != nil {
 		return err
 	}
 	fmt.Fprintln(c.Root().Writer, "stopped")
 	return nil
+}
+
+// stopRunning stops the running sampler. In linger mode it stops the
+// unit first.
+func stopRunning(ctx context.Context, c *cli.Command, h daemon.Home, b bootManager, mode string) error {
+	if strings.Contains(mode, "linger") {
+		if err := b.StopService(ctx); err != nil {
+			fmt.Fprintf(c.Root().ErrWriter, "warning: systemd stop: %v\n", err)
+		}
+	}
+	return terminate(h, stopWait)
 }
 
 // runStatus prints the state as one JSON line. `running` comes from the

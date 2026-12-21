@@ -272,6 +272,7 @@ The `scan` subcommand has its own flags (§3.4). The `agents` and `kill` subcomm
 ```
 towertail-sampler push --endpoint <url> --token-file <file> [--allow-control] [--allow-disk-scan]
 towertail-sampler start --endpoint <url> --token-file - [--allow-control] [--allow-disk-scan] [--no-proc-cwd] [--no-agents] [--no-docker] [--no-nfs-log] [--boot auto|linger|launchagent|cron|none]
+towertail-sampler start [--allow-control[=false]] [--allow-disk-scan[=false]] [--no-proc-cwd[=false]] [--no-agents[=false]] [--no-docker[=false]] [--no-nfs-log[=false]]
 towertail-sampler start | stop | status
 ```
 
@@ -279,8 +280,8 @@ Push mode sends samples over HTTPS to a Towertail server. The server contract is
 
 | Flag | Default | Purpose |
 |---|---|---|
-| `--allow-control` | off | Do the `kill_process` control messages. They also stop the children (see "Kill" below). |
-| `--allow-disk-scan` | off | Do the `disk_scan` control messages. |
+| `--allow-control` | off | Do the `kill_process` control messages. They also stop the children (see "Kill" below). `start` saves the value as `allow_control` in `sampler.json`. |
+| `--allow-disk-scan` | off | Do the `disk_scan` control messages. `start` saves the value as `allow_disk_scan` in `sampler.json`. |
 | `--interval <dur>` | 10s | Sample cadence. `push` and `start` both use this default. The server can change it with an ingest reply. |
 | `--no-proc-cwd` | off | Do not send `cwd` and `repo`. `start` saves the value as `no_proc_cwd` in `sampler.json`. |
 | `--no-agents` | off | Do not send `agents` and `agent_pid`. `start` saves the value as `no_agents` in `sampler.json`. |
@@ -291,6 +292,16 @@ Push mode sends samples over HTTPS to a Towertail server. The server contract is
 **Send timing.** The sampler sends each sample as soon as it has collected it. The flush period is the longest wait. After a good send, the sampler sends the rest of the buffer at once, in batches. `push` has the flags `--flush` (default 5 s) and `--batch` (default 10). `start` has no such flags, and it uses these defaults. A sample never waits for a slow tier-2 collector (§4, "Tiers"), so a sample takes about 4 s at most. A collection that takes longer than the interval writes `push: sample took …` in the log, at most once a minute.
 
 **Ingest orders.** The reply to `POST /v1/ingest/samples` can hold orders (`docs/wire.md` §3.0). The request has the header `User-Agent: towertail-sampler/<version>`, with the version of `--version` and no `+<sha>`.
+
+**Allowed orders.** Each `POST /v1/ingest/samples` request and each `GET /v1/control/next` request has the header `X-Towertail-Allow` (`schema.AllowHeader`). Its value is a comma list of the orders that the sampler accepts, in this sequence:
+
+| Value | When |
+|---|---|
+| `control` | `--allow-control` is on. |
+| `disk_scan` | `--allow-disk-scan` is on. |
+| `cleanup` | The sampler loaded a cleanup policy (`cleanup.yaml`) at start. |
+
+An empty value means that the sampler accepts none of these orders. An example is `X-Towertail-Allow: control,disk_scan`. A sampler older than v1.14.0 sends no header. The server then does not know the switches.
 
 | Reply | The sampler |
 |---|---|
@@ -306,7 +317,7 @@ Push mode sends samples over HTTPS to a Towertail server. The server contract is
 
 **Background mode.** `start` keeps the sampler running with no sudo and no service setup. It works on Linux and macOS. On Windows, `start`, `stop` and `boot` print `unsupported on windows` and exit with code 2.
 
-- `start` with `--endpoint` and `--token-file` saves the config (`sampler.json`) and the token (`sampler.token`, mode 0600). `--token-file -` reads one line from stdin. The token is never in argv. `start` with no flag reads the saved files. `start --no-proc-cwd[=false]` with no `--endpoint`, `--token-file` or `--join` changes only `no_proc_cwd` in the saved config. Restart the sampler to apply it. `start --no-agents[=false]`, `start --no-docker[=false]` and `start --no-nfs-log[=false]` work in the same way for `no_agents`, `no_docker` and `no_nfs_log`. A new config from `--endpoint` keeps the saved `no_proc_cwd`, `no_agents`, `no_docker` and `no_nfs_log` when the flag is not set. With no saved config it exits with code 2 and the message `not set up: run start with --endpoint and --token-file`.
+- `start` with `--endpoint` and `--token-file` saves the config (`sampler.json`) and the token (`sampler.token`, mode 0600). `--token-file -` reads one line from stdin. The token is never in argv. `start` with no flag reads the saved files. `start --no-proc-cwd[=false]` with no `--endpoint`, `--token-file` or `--join` changes only `no_proc_cwd` in the saved config. `start --no-agents[=false]`, `start --no-docker[=false]`, `start --no-nfs-log[=false]`, `start --allow-control[=false]` and `start --allow-disk-scan[=false]` work in the same way for `no_agents`, `no_docker`, `no_nfs_log`, `allow_control` and `allow_disk_scan`. When such a flag changes a saved value and the sampler runs, `start` stops the sampler (as `stop` does) and starts it again with the saved config. It prints `restarted, pid N`. In `linger` and `launchagent` mode the service starts the sampler again. When no saved value changes, `start` prints `already running, pid N`. A new config from `--endpoint` keeps the saved `no_proc_cwd`, `no_agents`, `no_docker` and `no_nfs_log` when the flag is not set. With no saved config it exits with code 2 and the message `not set up: run start with --endpoint and --token-file`.
 - `start --join <token> [--name <name>]` trades a one-use join token for a sampler token (`POST /v1/sampler/join`, `docs/wire.md` §3.0.1) and saves the token that comes back, not the join token. The request has the host name (`--name`, default: the host name) and `host.machine_id`, so that a second install on the same host makes no second node. An `endpoint` in the reply replaces `--endpoint`. A rejected join token or a full plan gives exit code 2.
 - `scripts/install.sh --join <token> --name <name> [--endpoint <url>] [--version <x.y.z>]` is a release asset. It needs no sudo. It downloads `towertail-sampler-<os>-<arch>` to `~/.towertail/bin/`, checks the SHA-256 against `manifest.json` of the release, runs `start --join ... --boot auto` and prints the `status` JSON.
 - `--boot` sets the entry that starts the sampler after a reboot. The default is the saved value, else `auto`. A failure prints a warning and the start goes on.

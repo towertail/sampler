@@ -355,6 +355,53 @@ func TestFlushUserAgent(t *testing.T) {
 	}
 }
 
+func TestAllowHeader(t *testing.T) {
+	cleanup := func(context.Context, schema.DiskCleanupPayload) schema.CleanupReport { return schema.CleanupReport{} }
+	tests := []struct {
+		name string
+		cfg  Config
+		want string
+	}{
+		{"none", Config{}, ""},
+		{"control", Config{AllowControl: true}, "control"},
+		{"disk scan", Config{AllowDiskScan: true}, "disk_scan"},
+		{"cleanup", Config{Cleanup: cleanup}, "cleanup"},
+		{"all", Config{AllowControl: true, AllowDiskScan: true, Cleanup: cleanup}, "control,disk_scan,cleanup"},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			var mu sync.Mutex
+			got := map[string][]string{}
+			srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+				mu.Lock()
+				defer mu.Unlock()
+				got[r.URL.Path] = r.Header.Values(schema.AllowHeader)
+				if r.URL.Path == "/v1/control/next" {
+					w.WriteHeader(http.StatusNoContent)
+					return
+				}
+				w.WriteHeader(http.StatusAccepted)
+			}))
+			defer srv.Close()
+			cfg := tt.cfg
+			cfg.Endpoint, cfg.Token, cfg.BatchSize, cfg.Buffer = srv.URL, "tok", 10, 1
+			p := newPusher(cfg, io.Discard)
+			p.ring.push(sample("a"))
+			if err := p.attemptFlush(context.Background()); err != nil {
+				t.Fatal(err)
+			}
+			p.pollControl(context.Background())
+			mu.Lock()
+			defer mu.Unlock()
+			for _, path := range []string{"/v1/ingest/samples", "/v1/control/next"} {
+				if v := got[path]; len(v) != 1 || v[0] != tt.want {
+					t.Errorf("%s: %s = %q, want [%q]", path, schema.AllowHeader, v, tt.want)
+				}
+			}
+		})
+	}
+}
+
 func TestAuthLogIsRateLimited(t *testing.T) {
 	p, _, stderr := newTestPusher(t)
 	now := time.Unix(1000, 0)

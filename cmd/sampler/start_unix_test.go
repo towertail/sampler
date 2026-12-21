@@ -8,6 +8,7 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"fmt"
 	"io"
 	"net/http"
 	"net/http/httptest"
@@ -387,6 +388,151 @@ func TestStartAlreadyRunning(t *testing.T) {
 	}
 }
 
+// fakeSampler holds the lock in place of a running sampler. The
+// replaced terminate frees the lock.
+type fakeSampler struct {
+	t     *testing.T
+	h     daemon.Home
+	lock  *daemon.Lock
+	stops int
+}
+
+func newFakeSampler(t *testing.T, h daemon.Home) *fakeSampler {
+	f := &fakeSampler{t: t, h: h}
+	old := terminate
+	terminate = func(daemon.Home, time.Duration) error {
+		f.stops++
+		f.release()
+		return nil
+	}
+	t.Cleanup(func() { terminate = old; f.release() })
+	return f
+}
+
+func (f *fakeSampler) run(pid int) {
+	f.t.Helper()
+	f.release()
+	l, err := f.h.Lock()
+	if err != nil {
+		f.t.Fatal(err)
+	}
+	f.lock = l
+	_ = f.h.WritePID(pid)
+}
+
+func (f *fakeSampler) release() {
+	if f.lock != nil {
+		_ = f.lock.Release()
+		f.lock = nil
+	}
+}
+
+func TestStartChangeRestarts(t *testing.T) {
+	setBoot(t, &fakeBoot{})
+	calls := fakeDetach(t, 888)
+	dir := newHomeDir(t)
+	h := daemon.NewHome(dir)
+	_ = h.SaveConfig(daemon.StartConfig{Endpoint: "https://x.test", Boot: "none"})
+	_ = h.SaveToken("tok")
+	smp := newFakeSampler(t, h)
+	saved := func() daemon.StartConfig {
+		cfg, err := h.LoadConfig()
+		if err != nil {
+			t.Fatal(err)
+		}
+		return cfg
+	}
+	start := func(want string, args ...string) {
+		t.Helper()
+		smp.run(777)
+		code, stdout, stderr := runArgs(append(append([]string{"start"}, args...), "--home", dir)...)
+		if code != 0 || stdout != want {
+			t.Fatalf("start %v: code = %d, stdout = %q, stderr = %q", args, code, stdout, stderr)
+		}
+	}
+
+	start("restarted, pid 888\n", "--allow-disk-scan")
+	if cfg := saved(); !cfg.AllowDiskScan || cfg.AllowControl || cfg.Endpoint != "https://x.test" {
+		t.Fatalf("config = %+v", cfg)
+	}
+	if smp.stops != 1 || len(*calls) != 1 {
+		t.Fatalf("stops = %d, starts = %d", smp.stops, len(*calls))
+	}
+
+	// No change: the sampler keeps running.
+	start("already running, pid 777\n", "--allow-disk-scan")
+	start("already running, pid 777\n")
+	if smp.stops != 1 || len(*calls) != 1 {
+		t.Fatalf("stops = %d, starts = %d", smp.stops, len(*calls))
+	}
+
+	start("restarted, pid 888\n", "--allow-control")
+	if cfg := saved(); !cfg.AllowControl || !cfg.AllowDiskScan {
+		t.Fatalf("config = %+v", cfg)
+	}
+	start("restarted, pid 888\n", "--allow-disk-scan=false")
+	if cfg := saved(); cfg.AllowDiskScan || !cfg.AllowControl {
+		t.Fatalf("config = %+v", cfg)
+	}
+	start("restarted, pid 888\n", "--allow-control=false", "--no-docker")
+	if cfg := saved(); cfg.AllowControl || !cfg.NoDocker {
+		t.Fatalf("config = %+v", cfg)
+	}
+	if smp.stops != 4 || len(*calls) != 4 {
+		t.Fatalf("stops = %d, starts = %d", smp.stops, len(*calls))
+	}
+}
+
+func TestStartChangeNotRunning(t *testing.T) {
+	setBoot(t, &fakeBoot{})
+	fakeDetach(t, 5)
+	dir := newHomeDir(t)
+	h := daemon.NewHome(dir)
+	_ = h.SaveConfig(daemon.StartConfig{Endpoint: "https://x.test", Boot: "none"})
+	_ = h.SaveToken("tok")
+	smp := newFakeSampler(t, h)
+	code, stdout, stderr := runArgs("start", "--allow-control", "--home", dir)
+	if code != 0 || stdout != "started, pid 5\n" || smp.stops != 0 {
+		t.Fatalf("code = %d, stdout = %q, stderr = %q, stops = %d", code, stdout, stderr, smp.stops)
+	}
+	if cfg, _ := h.LoadConfig(); !cfg.AllowControl {
+		t.Fatalf("config = %+v", cfg)
+	}
+}
+
+func TestStartChangeRestartsService(t *testing.T) {
+	for _, tt := range []struct {
+		boot string
+		want []string
+	}{
+		{"linger", []string{"stop", "start"}},
+		{"launchagent+cron", []string{"start"}},
+	} {
+		t.Run(tt.boot, func(t *testing.T) {
+			fb := &fakeBoot{}
+			setBoot(t, fb)
+			fakeDetach(t, 5)
+			old := startWait
+			startWait = 50 * time.Millisecond
+			t.Cleanup(func() { startWait = old })
+			dir := newHomeDir(t)
+			h := daemon.NewHome(dir)
+			_ = h.SaveConfig(daemon.StartConfig{Endpoint: "https://x.test", Boot: tt.boot})
+			_ = h.SaveToken("tok")
+			smp := newFakeSampler(t, h)
+			smp.run(777)
+			// No process takes the lock after the service start, so the start falls back to detach.
+			code, stdout, stderr := runArgs("start", "--allow-disk-scan", "--home", dir)
+			if code != 0 || stdout != "restarted, pid 5\n" || smp.stops != 1 {
+				t.Fatalf("code = %d, stdout = %q, stderr = %q, stops = %d", code, stdout, stderr, smp.stops)
+			}
+			if strings.Join(fb.serviceUsed, ",") != strings.Join(tt.want, ",") {
+				t.Fatalf("service = %v, want %v", fb.serviceUsed, tt.want)
+			}
+		})
+	}
+}
+
 func TestStartBootEnabledOnce(t *testing.T) {
 	fb := &fakeBoot{enableGot: "cron"}
 	setBoot(t, fb)
@@ -757,6 +903,17 @@ func TestStartDetachReal(t *testing.T) {
 	code, stdout, _ = runArgs("start", "--home", dir)
 	if code != 0 || !strings.HasPrefix(stdout, "already running, pid ") {
 		t.Fatalf("second start: code = %d, stdout = %q", code, stdout)
+	}
+
+	code, stdout, stderr = runArgs("start", "--allow-disk-scan", "--home", dir)
+	if code != 0 || !strings.HasPrefix(stdout, "restarted, pid ") || stdout == fmt.Sprintf("restarted, pid %d\n", st.PID) {
+		t.Fatalf("restart: code = %d, stdout = %q, stderr = %q", code, stdout, stderr)
+	}
+	if pid, ok := h.Running(); !ok || pid == st.PID {
+		t.Fatalf("after restart: pid %d, running %v", pid, ok)
+	}
+	if cfg, _ := h.LoadConfig(); !cfg.AllowDiskScan {
+		t.Fatalf("config = %+v", cfg)
 	}
 
 	code, stdout, stderr = runArgs("stop", "--home", dir)

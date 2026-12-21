@@ -58,6 +58,21 @@ type Config struct {
 	CleanupPolicy PolicyFn
 }
 
+// allows is the value of schema.AllowHeader.
+func (c Config) allows() string {
+	var a []string
+	if c.AllowControl {
+		a = append(a, schema.AllowControl)
+	}
+	if c.AllowDiskScan {
+		a = append(a, schema.AllowDiskScan)
+	}
+	if c.Cleanup != nil {
+		a = append(a, schema.AllowCleanup)
+	}
+	return strings.Join(a, ",")
+}
+
 // DefaultInterval is the sample cadence when the config sets none.
 const DefaultInterval = 10 * time.Second
 
@@ -404,6 +419,7 @@ func (p *pusher) attemptFlush(ctx context.Context) error {
 	req.Header.Set("Authorization", "Bearer "+p.cfg.Token)
 	req.Header.Set("Content-Type", "application/x-ndjson")
 	req.Header.Set("Content-Encoding", "gzip")
+	req.Header.Set(schema.AllowHeader, p.cfg.allows())
 	if p.cfg.UserAgent != "" {
 		req.Header.Set("User-Agent", p.cfg.UserAgent)
 	}
@@ -554,6 +570,7 @@ func (p *pusher) pollControl(ctx context.Context) {
 		return
 	}
 	req.Header.Set("Authorization", "Bearer "+p.cfg.Token)
+	req.Header.Set(schema.AllowHeader, p.cfg.allows())
 	resp, err := p.client.Do(req)
 	if err != nil {
 		return

@@ -40,7 +40,7 @@ Use `--no-disk`, `--no-net`, `--no-proc`, `--no-ports`, `--no-health` and `--no-
 
 The `once`, `stream` and `self-check` modes do not make network calls.
 
-Push mode does control messages from the server only with an opt-in flag. `--allow-control` lets the server stop a process and its children. Agent detail (`agent_detail`) needs no flag: turn it off with `--no-agents`. `--allow-disk-scan` lets the server start a disk scan, and the sampler then sends the scan result to the server. `start` takes the same flags.
+Push mode does control messages from the server only with an opt-in flag. `--allow-control` lets the server stop a process and its children. Agent detail (`agent_detail`) needs no flag: turn it off with `--no-agents`. `--allow-disk-scan` lets the server start a disk scan, and the sampler then sends the scan result to the server. `start` takes the same flags. On a host that is set up, `start --allow-disk-scan` (or `=false`) with no `--endpoint` changes the saved value and restarts the sampler.
 
 Signed cleanup (`disk_cleanup`) needs `~/.towertail/cleanup.yaml` when the sampler starts. The sampler deletes only the items of an order that a pinned passkey signed, only in the allow roots of the file, never in the built-in never list, and never as root. Each order goes to `~/.towertail/cleanup.log`. See `docs/wire-format.md` §3.5 and §3.8.
 

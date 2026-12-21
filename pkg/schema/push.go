@@ -13,6 +13,16 @@ const (
 	ControlKindDiskCleanup = "disk_cleanup"
 )
 
+// AllowHeader lists the orders that the sampler accepts, comma separated.
+const AllowHeader = "X-Towertail-Allow"
+
+// Values of AllowHeader. An empty header value means none.
+const (
+	AllowControl  = "control"
+	AllowDiskScan = "disk_scan"
+	AllowCleanup  = "cleanup"
+)
+
 // Values of the reason key of an IngestGone.
 const (
 	GoneHostRemoved    = "host_removed"
