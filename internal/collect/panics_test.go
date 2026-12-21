@@ -77,13 +77,17 @@ func TestPanicMessage(t *testing.T) {
 	}
 }
 
+// panicTestNow is the clock of the panic tests. The file times are
+// relative to it, so that the tests do not depend on the date.
+var panicTestNow = time.Date(2026, 12, 15, 12, 0, 0, 0, time.UTC)
+
 func writePanic(t *testing.T, dir, name string, age time.Duration, body []byte) {
 	t.Helper()
 	p := filepath.Join(dir, name)
 	if err := os.WriteFile(p, body, 0o644); err != nil {
 		t.Fatal(err)
 	}
-	mt := time.Now().Add(-age)
+	mt := panicTestNow.Add(-age)
 	if err := os.Chtimes(p, mt, mt); err != nil {
 		t.Fatal(err)
 	}
@@ -93,7 +97,7 @@ func TestPanicReportsCollect(t *testing.T) {
 	dir := t.TempDir()
 	body := openFixture(t)
 	// The panic time of the fixture is 2026-12-14T06:28:38Z.
-	now := time.Date(2026, 12, 15, 12, 0, 0, 0, time.UTC)
+	now := panicTestNow
 	writePanic(t, dir, "a.panic", time.Hour, body)
 	writePanic(t, dir, "old.panic", 9*24*time.Hour, body)
 	writePanic(t, dir, ".contents.panic", time.Hour, []byte(`{"panic_string":"x"}`))
@@ -128,7 +132,7 @@ func TestPanicReportsCollect(t *testing.T) {
 
 func TestPanicReportsSaveLoad(t *testing.T) {
 	dir := t.TempDir()
-	now := time.Date(2026, 12, 15, 12, 0, 0, 0, time.UTC)
+	now := panicTestNow
 	writePanic(t, dir, "a.panic", time.Hour, openFixture(t))
 	p := NewPanicReports(dir, func() time.Time { return now })
 	p.Collect(context.Background())
