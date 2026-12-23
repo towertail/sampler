@@ -7,6 +7,7 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	"runtime"
 	"strings"
 	"testing"
 	"time"
@@ -651,6 +652,10 @@ func TestPolicyReportOfRunner(t *testing.T) {
 
 // TestRunnerProjectDir runs a project item with the real Git.
 func TestRunnerProjectDir(t *testing.T) {
+	// The project rules and the Git binary paths are macOS only.
+	if runtime.GOOS != "darwin" {
+		t.Skip("macOS only")
+	}
 	cases := map[string]struct {
 		change func(repo, target string, at time.Time) error
 		// want is a part of the skip reason. Empty means deleted.
