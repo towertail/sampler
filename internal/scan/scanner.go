@@ -64,6 +64,9 @@ type Scanner struct {
 	fs func(root string) (*schema.ScanFS, error)
 	// git checks project folders. Nil gives no project recs.
 	git GitCheck
+	// Tests set these. See Options.
+	open       func(path string) (dirReader, error)
+	dirTimeout time.Duration
 }
 
 // NewScanner returns a Scanner for cfg.
@@ -139,6 +142,10 @@ func (s *Scanner) Run(ctx context.Context, progress func(schema.ScanProgress)) (
 		}
 	}
 
+	for _, p := range t.Blocked {
+		errs = append(errs, fmt.Sprintf("folder did not answer in %s, skipped: %s", defaultDirTimeout, p))
+	}
+
 	res := s.result(ctx, t, start, fsInfo, errs, inc)
 	if err := ctx.Err(); err != nil {
 		return schema.ScanResult{}, err
@@ -161,6 +168,8 @@ func (s *Scanner) options(root string, fsInfo *schema.ScanFS) Options {
 		KeepFileBytes:    min(s.cfg.MinBytes, 1<<20),
 		Globs:            RulesFor(s.os).Globs(),
 		ProgressInterval: s.cfg.ProgressInterval,
+		DirTimeout:       s.dirTimeout,
+		open:             s.open,
 	}
 	if fsInfo != nil {
 		opts.UsedBytes = fsInfo.Used

@@ -62,6 +62,8 @@ type Tree struct {
 	Dirs          int64
 	NoAccess      []string
 	NoAccessCount int64
+	// Blocked holds the folders that did not answer in time.
+	Blocked []string
 
 	pruned *node
 	byPath map[string]*node

@@ -477,6 +477,9 @@ func runScan(ctx context.Context, c *cli.Command, stdout io.Writer) error {
 	case err != nil:
 		return fail(1, err)
 	}
+	for _, e := range res.Errors {
+		fmt.Fprintln(c.ErrWriter, "scan:", e)
+	}
 	write(res)
 	return nil
 }

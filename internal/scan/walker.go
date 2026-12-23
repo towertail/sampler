@@ -9,6 +9,7 @@ import (
 	"path"
 	"path/filepath"
 	"runtime"
+	"slices"
 	"sort"
 	"sync"
 	"sync/atomic"
@@ -24,6 +25,16 @@ const maxNoAccessPaths = 50
 // "racy": a second change can keep the same mtime, because some
 // filesystems keep coarse times.
 const racyWindow = 2 * time.Second
+
+// defaultDirTimeout is the longest wait for one folder to open or to
+// give its next entries.
+const defaultDirTimeout = 30 * time.Second
+
+// dirReader is an open folder.
+type dirReader interface {
+	ReadDir(n int) ([]fs.DirEntry, error)
+	Close() error
+}
 
 // Options configure a walk.
 type Options struct {
@@ -45,6 +56,11 @@ type Options struct {
 	// Devices holds the devices that the walk can enter, in addition
 	// to the device of the root.
 	Devices []uint64
+	// DirTimeout is the time after which the walk skips a folder that
+	// does not answer. 0 is 30 s.
+	DirTimeout time.Duration
+	// open opens a folder. Nil is os.Open. Tests replace it.
+	open func(path string) (dirReader, error)
 }
 
 // Walker walks a folder tree with a bounded pool of goroutines.
@@ -97,6 +113,12 @@ func NewWalker(opts Options) *Walker {
 	if opts.ProgressInterval <= 0 {
 		opts.ProgressInterval = time.Second
 	}
+	if opts.DirTimeout <= 0 {
+		opts.DirTimeout = defaultDirTimeout
+	}
+	if opts.open == nil {
+		opts.open = func(p string) (dirReader, error) { return os.Open(p) }
+	}
 	w := &Walker{
 		opts:    opts,
 		tree:    newTree(opts.Root, opts.OS),
@@ -129,7 +151,7 @@ func (w *Walker) Update(ctx context.Context, base *Tree, progress func(schema.Sc
 	if base.RootPath != w.opts.Root || base.OS != w.opts.OS {
 		return nil, UpdateStats{}, errors.New("base tree of another root: " + base.RootPath)
 	}
-	base.NoAccess, base.NoAccessCount = nil, 0
+	base.NoAccess, base.NoAccessCount, base.Blocked = nil, 0, nil
 	w.tree = base
 	t, err := w.walk(ctx, task{d: base.Root, check: true}, progress)
 	stats := UpdateStats{DirsChecked: w.dirsChecked.Load(), DirsRead: w.dirsRead.Load(), FilesChecked: w.filesChecked.Load()}
@@ -153,6 +175,9 @@ func (w *Walker) walk(ctx context.Context, first task, progress func(schema.Scan
 		w.stamp(root, st)
 	}
 	kids := w.visit(ctx, first, w.opts.Root, nil)
+	if slices.Contains(w.tree.Blocked, w.opts.Root) {
+		return nil, errors.New("folder did not answer: " + w.opts.Root)
+	}
 	if root.noAccess {
 		return nil, errors.New("no access to " + w.opts.Root)
 	}
@@ -209,6 +234,7 @@ func (w *Walker) walk(ctx context.Context, first task, progress func(schema.Scan
 	t.Dirs = w.dirs.Load()
 	t.NoAccessCount = w.noAccess.Load()
 	sort.Strings(t.NoAccess)
+	sort.Strings(t.Blocked)
 	return t, nil
 }
 
@@ -336,27 +362,75 @@ func (w *Walker) read(ctx context.Context, d *Dir, dirPath string) {
 	w.dirs.Add(1)
 	w.dirsRead.Add(1)
 	w.current.Store(dirPath)
-	f, err := os.Open(dirPath)
-	if err != nil {
-		w.denied(d, dirPath, err)
-		return
+
+	// An open or a read can block with no end, for example on a macOS
+	// permission prompt. Go cannot cancel it, so a separate goroutine
+	// does it, and the walk can leave that goroutine.
+	type batch struct {
+		entries []fs.DirEntry
+		err     error
 	}
-	defer f.Close()
-	for {
-		if ctx.Err() != nil {
-			return
-		}
-		entries, err := f.ReadDir(256)
-		for _, e := range entries {
-			w.entry(d, dirPath, e)
-		}
-		if err != nil {
-			if !errors.Is(err, io.EOF) {
-				w.denied(d, dirPath, err)
+	batches := make(chan batch)
+	left := make(chan struct{})
+	defer close(left)
+	go func() {
+		send := func(b batch) bool {
+			select {
+			case batches <- b:
+				return true
+			case <-left:
+				return false
 			}
+		}
+		f, err := w.opts.open(dirPath)
+		if err != nil {
+			send(batch{err: err})
 			return
 		}
+		defer f.Close()
+		for {
+			entries, err := f.ReadDir(256)
+			if !send(batch{entries, err}) || err != nil {
+				return
+			}
+		}
+	}()
+
+	timeout := time.NewTimer(w.opts.DirTimeout)
+	defer timeout.Stop()
+	for ctx.Err() == nil {
+		timeout.Reset(w.opts.DirTimeout)
+		select {
+		case <-ctx.Done():
+			return
+		case <-timeout.C:
+			w.blocked(d, dirPath)
+			return
+		case b := <-batches:
+			for _, e := range b.entries {
+				w.entry(d, dirPath, e)
+			}
+			if b.err != nil {
+				if !errors.Is(b.err, io.EOF) {
+					w.denied(d, dirPath, b.err)
+				}
+				return
+			}
+		}
 	}
+}
+
+// blocked records a folder that did not answer in time.
+func (w *Walker) blocked(d *Dir, dirPath string) {
+	d.noAccess = true
+	// No mtime: the next update reads the folder again.
+	d.mtimeNs = 0
+	w.addNoAccess(dirPath)
+	w.mu.Lock()
+	if len(w.tree.Blocked) < maxNoAccessPaths {
+		w.tree.Blocked = append(w.tree.Blocked, dirPath)
+	}
+	w.mu.Unlock()
 }
 
 func (w *Walker) entry(d *Dir, dirPath string, e fs.DirEntry) {
