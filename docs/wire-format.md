@@ -242,7 +242,7 @@ The sampler never recommends to remove a path in or above a path of the never li
 
 **User folders.** They are `~/Documents`, `~/Desktop`, `~/Pictures`, `~/Movies`, `~/Music`, `~/Videos`, `~/.config`, `~/.kube`, `~/.aws`, `~/.ssh`, `~/.gnupg` and `~/.towertail`. The `node_modules` and project rules make no target in them, in a path with a `.git` part or, on macOS, in a path with a combining mark. One such target refuses the full order.
 
-**Project folders.** On macOS, `project-build` (`.build`, `target`) and `project-output` (`dist`, `build`, `out`, `.venv`) find these folders next to a project marker file. All of these must be true:
+**Project folders.** On macOS, `project-build` (`.build`, `target`) and `project-output` (`dist`, `build`, `out`, `.venv`) find these folders next to a project marker file, below the home folder. All of these must be true:
 
 - The folder is 10 MB or more.
 - Git ignores the folder and tracks no file in it.
@@ -250,7 +250,7 @@ The sampler never recommends to remove a path in or above a path of the never li
 - No file of the folder, of the project or of the work tree changed in the last 30 days. The sampler does not look in `.git`, `node_modules` or other project folders for the age of the work tree.
 - A folder of `project-output` holds no `.git`.
 
-The scan does not look in `node_modules`, `vendor`, `site-packages`, app bundles, `~/Library` or hidden folders, but it looks in `.wt`, `.worktrees` and `.claude`. The sampler runs Git from a fixed absolute path (Command Line Tools, Xcode, `/opt/homebrew/bin` or `/usr/local/bin`), with no shell, `core.fsmonitor` and `core.hooksPath` off, no `GIT_*` variable of the environment and a 10 s limit for each call. With no Git, there is no project rec.
+The scan does not look in `node_modules`, `vendor`, `site-packages`, app bundles, `~/Library`, `~/.claude` or hidden folders, but it looks in `.wt`, `.worktrees` and the `.claude` of a project. The sampler runs Git from a fixed absolute path (Command Line Tools, Xcode, `/opt/homebrew/bin` or `/usr/local/bin`), with no shell, `core.fsmonitor` and `core.hooksPath` off, no `GIT_*` variable of the environment and a 10 s limit for each call. With no Git, there is no project rec.
 
 ```json
 {"t":"error","v":1,"message":"lstat /missing: no such file or directory"}

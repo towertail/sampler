@@ -5,6 +5,7 @@ import (
 	"errors"
 	"os"
 	"os/exec"
+	"path"
 	"path/filepath"
 	"strings"
 	"testing"
@@ -34,8 +35,8 @@ func TestProjectDirs(t *testing.T) {
 	cases := []struct {
 		name  string
 		files []fakeFile
-		// dir is the candidate and top its work tree, below home. An
-		// empty top means that Git does not let it go.
+		// dir is the candidate and top its work tree, relative to home.
+		// An empty top means that Git does not let it go.
 		dir, top string
 		want     bool
 	}{
@@ -49,15 +50,22 @@ func TestProjectDirs(t *testing.T) {
 		{"user folder", project("Documents/a", "target", stale, stale), "Documents/a/target", "Documents/a", false},
 		{"nested repository in dist", append(project("p/a", "dist", stale, stale), fakeFile{"p/a/dist/x/.git/HEAD", 1, stale}), "p/a/dist", "p/a", false},
 		{"worktree in .wt", project("p/.wt/task/a", ".build", stale, stale), "p/.wt/task/a/.build", "p/.wt/task/a", true},
+		{".claude in a project", project("p/.claude/worktrees/a", "target", stale, stale), "p/.claude/worktrees/a/target", "p/.claude/worktrees/a", true},
+		{".claude of the home folder", project(".claude/plugins/a", "dist", stale, stale), ".claude/plugins/a/dist", ".claude/plugins/a", false},
+		{"outside the home folder", project("../other/a", "target", stale, stale), "../other/a/target", "../other/a", false},
 		{"other hidden folder", project("p/.cache/a", "target", stale, stale), "p/.cache/a/target", "p/.cache/a", false},
 	}
 	for _, c := range cases {
 		t.Run(c.name, func(t *testing.T) {
-			tree := fakeTree("darwin", home, c.files)
+			// The scan root is above home.
+			for i := range c.files {
+				c.files[i].path = path.Join("dev", c.files[i].path)
+			}
+			tree := fakeTree("darwin", "/Users", c.files)
 			tree.Prune(DefaultMinBytes, DefaultMinFrac, DefaultMaxDepth)
 			git := fakeGit{}
 			if c.top != "" {
-				git[home+"/"+c.dir] = strings.TrimSuffix(home+"/"+c.top, "/.")
+				git[path.Join(home, c.dir)] = path.Join(home, c.top)
 			}
 			var got []string
 			for _, rec := range RulesFor("darwin").Apply(context.Background(), tree, home, goldenNow, git) {
@@ -67,7 +75,7 @@ func TestProjectDirs(t *testing.T) {
 			}
 			want := ""
 			if c.want {
-				want = home + "/" + c.dir
+				want = path.Join(home, c.dir)
 			}
 			if strings.Join(got, ",") != want {
 				t.Errorf("targets = %v, want %q", got, want)

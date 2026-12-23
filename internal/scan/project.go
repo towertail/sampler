@@ -224,6 +224,9 @@ func (d *Dir) holdsRepo() bool {
 // idleProject reports whether the folder k of a project can go: Git
 // ignores it and no file of the project changed since limit.
 func (m *Match) idleProject(k *Dir, full string, limit int64) bool {
+	if _, ok := m.t.rel(m.home, full); !ok {
+		return false
+	}
 	if k.bytes < minRecBytes || k.latest >= limit || !m.cleanable(full) {
 		return false
 	}
@@ -242,12 +245,23 @@ func (m *Match) idleProject(k *Dir, full string, limit int64) bool {
 	return d != nil && d.newestSource() < limit && k.parent.newestSource() < limit
 }
 
-// projectDirs matches the folders with these names in projects that did
-// not change for the given time. Git ignores each one.
+// projectDirs matches the folders with these names, below the home
+// folder, in projects that did not change for the given time. Git
+// ignores each one.
 func projectDirs(age time.Duration, names ...string) Matcher {
 	return func(m *Match) []Hit {
-		library := m.t.expand("~/Library", m.home)
-		if _, in := m.t.rel(library, m.t.RootPath); in || m.git == nil {
+		if m.git == nil {
+			return nil
+		}
+		// ~/.claude holds installed plugins, not work of the user.
+		closed := []string{m.t.expand("~/Library", m.home), m.t.expand("~/.claude", m.home)}
+		isClosed := func(path string) bool {
+			return slices.ContainsFunc(closed, func(c string) bool {
+				_, in := m.t.rel(c, path)
+				return in
+			})
+		}
+		if isClosed(m.t.RootPath) {
 			return nil
 		}
 		limit := m.now.Add(-age).Unix()
@@ -259,6 +273,9 @@ func projectDirs(age time.Duration, names ...string) Matcher {
 					return
 				}
 				full := m.t.join(path, k.name)
+				if isClosed(full) {
+					continue
+				}
 				if d.marks&markProject != 0 && candidateDir(k.name) {
 					if slices.Contains(names, k.name) && m.idleProject(k, full, limit) {
 						h.addTree(m, k)
@@ -267,7 +284,7 @@ func projectDirs(age time.Duration, names ...string) Matcher {
 				}
 				switch {
 				case k.name == ".wt", k.name == ".worktrees", k.name == ".claude":
-				case packageDir(k.name), m.t.same(full, library):
+				case packageDir(k.name):
 					continue
 				}
 				walk(k, full)
