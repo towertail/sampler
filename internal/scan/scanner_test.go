@@ -7,6 +7,7 @@ import (
 	"os"
 	"path/filepath"
 	"runtime"
+	"slices"
 	"strings"
 	"testing"
 	"time"
@@ -220,6 +221,34 @@ func TestScannerIncrementalFallback(t *testing.T) {
 	}
 	if _, _, err := store.Load(root); err != nil {
 		t.Errorf("index after a full scan: %v", err)
+	}
+}
+
+func TestScannerBlockedRetried(t *testing.T) {
+	root := tempRoot(t)
+	stuck := filepath.Join(root, "stuck")
+	writeFile(t, filepath.Join(stuck, "b"), 1<<20)
+	ageDirs(t, root)
+	cfg := Config{Root: root, Mode: schema.ScanModeIncremental, IndexDir: t.TempDir()}
+
+	s := NewScanner(cfg)
+	s.open, _ = blockedOpen(t, stuck)
+	s.dirTimeout = 200 * time.Millisecond
+	res, err := s.Run(context.Background(), nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	want := "folder did not answer in 30s, skipped: " + stuck
+	if !slices.Equal(res.Errors, []string{want}) {
+		t.Errorf("errors = %q, want %q", res.Errors, want)
+	}
+
+	res, err = NewScanner(cfg).Run(context.Background(), nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if res.Mode != schema.ScanModeIncremental || res.Files != 1 || res.NoAccess.Count != 0 || len(res.Errors) != 0 {
+		t.Errorf("mode = %s, files = %d, no access = %d, errors = %q", res.Mode, res.Files, res.NoAccess.Count, res.Errors)
 	}
 }
 

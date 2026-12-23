@@ -62,6 +62,9 @@ type Scanner struct {
 	now  func() time.Time
 	// fs reads the filesystem that holds the root. Tests replace it.
 	fs func(root string) (*schema.ScanFS, error)
+	// Tests set these. See Options.
+	open       func(path string) (dirReader, error)
+	dirTimeout time.Duration
 }
 
 // NewScanner returns a Scanner for cfg.
@@ -137,6 +140,10 @@ func (s *Scanner) Run(ctx context.Context, progress func(schema.ScanProgress)) (
 		}
 	}
 
+	for _, p := range t.Blocked {
+		errs = append(errs, fmt.Sprintf("folder did not answer in %s, skipped: %s", defaultDirTimeout, p))
+	}
+
 	res := s.result(t, start, fsInfo, errs, inc)
 	if store != nil {
 		res.Mode = mode
@@ -156,6 +163,8 @@ func (s *Scanner) options(root string, fsInfo *schema.ScanFS) Options {
 		KeepFileBytes:    min(s.cfg.MinBytes, 1<<20),
 		Globs:            RulesFor(s.os).Globs(),
 		ProgressInterval: s.cfg.ProgressInterval,
+		DirTimeout:       s.dirTimeout,
+		open:             s.open,
 	}
 	if fsInfo != nil {
 		opts.UsedBytes = fsInfo.Used

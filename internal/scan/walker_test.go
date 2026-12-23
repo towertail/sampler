@@ -8,6 +8,7 @@ import (
 	"os"
 	"path/filepath"
 	"runtime"
+	"slices"
 	"testing"
 	"time"
 
@@ -209,6 +210,59 @@ func TestWalkerCancel(t *testing.T) {
 	}
 	if d := time.Since(at); d > 500*time.Millisecond {
 		t.Errorf("walk stopped %v after cancel, want < 500ms", d)
+	}
+}
+
+// blockedOpen is os.Open, but the open of path does not return before
+// the test ends. It closes started at that open.
+func blockedOpen(t *testing.T, path string) (open func(string) (dirReader, error), started chan struct{}) {
+	started, release := make(chan struct{}), make(chan struct{})
+	t.Cleanup(func() { close(release) })
+	return func(p string) (dirReader, error) {
+		if p == path {
+			close(started)
+			<-release
+			return nil, fs.ErrClosed
+		}
+		return os.Open(p)
+	}, started
+}
+
+func TestWalkerBlockedDir(t *testing.T) {
+	root := tempRoot(t)
+	writeFile(t, filepath.Join(root, "ok", "a"), 1<<20)
+	writeFile(t, filepath.Join(root, "stuck", "b"), 1<<20)
+	stuck := filepath.Join(root, "stuck")
+	open, _ := blockedOpen(t, stuck)
+
+	tree, err := NewWalker(Options{Root: root, DirTimeout: 200 * time.Millisecond, open: open}).Run(context.Background(), nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	tree.rollup()
+	if want := alloc(t, filepath.Join(root, "ok", "a")); tree.Root.bytes != want {
+		t.Errorf("bytes = %d, want %d", tree.Root.bytes, want)
+	}
+	if !slices.Equal(tree.Blocked, []string{stuck}) || !slices.Equal(tree.NoAccess, []string{stuck}) || tree.NoAccessCount != 1 {
+		t.Errorf("blocked = %v, no access = %v (%d), want %s", tree.Blocked, tree.NoAccess, tree.NoAccessCount, stuck)
+	}
+}
+
+func TestWalkerCancelBlocked(t *testing.T) {
+	root := tempRoot(t)
+	stuck := filepath.Join(root, "stuck")
+	writeFile(t, filepath.Join(stuck, "b"), 100)
+	open, started := blockedOpen(t, stuck)
+	ctx, cancel := context.WithCancel(context.Background())
+	go func() {
+		<-started
+		cancel()
+	}()
+
+	start := time.Now()
+	_, err := NewWalker(Options{Root: root, DirTimeout: time.Minute, open: open}).Run(ctx, nil)
+	if !errors.Is(err, context.Canceled) || time.Since(start) > 10*time.Second {
+		t.Errorf("err = %v after %s, want a quick cancel", err, time.Since(start))
 	}
 }
 
