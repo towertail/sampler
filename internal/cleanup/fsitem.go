@@ -44,23 +44,22 @@ func maxFolderBytes(signed int64) int64 { return signed + signed/2 + sizeSlack }
 
 var dupSuffix = regexp.MustCompile(`-\d+$`)
 
-// cacheKind is true when the rule of the item makes data that changes
-// all the time. The folder mtime of such an item is not checked. The
-// item id is "<rec id>/<n>" and the rec id is the rule id, with "-<n>"
-// for a second hit.
-func cacheKind(goos, itemID string) bool {
+// ruleOf gives the scan rule of an item. The item id is
+// "<rec id>/<n>" and the rec id is the rule id, with "-<n>" for a
+// second hit.
+func ruleOf(goos, itemID string) (scan.Rule, bool) {
 	rec, _, ok := strings.Cut(itemID, "/")
 	if !ok {
-		return false
+		return scan.Rule{}, false
 	}
 	for _, id := range []string{rec, dupSuffix.ReplaceAllString(rec, "")} {
 		for _, r := range scan.RulesFor(goos).Rules {
 			if r.ID == id {
-				return r.Kind == schema.KindCache || r.Kind == schema.KindBuildOutput
+				return r, true
 			}
 		}
 	}
-	return false
+	return scan.Rule{}, false
 }
 
 // changed gives an ErrChanged for one field.

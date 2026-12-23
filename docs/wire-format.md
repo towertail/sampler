@@ -240,6 +240,18 @@ Each command removes one path from the scan, or runs the fixed command of a tool
 
 The sampler never recommends to remove a path in or above a path of the never list (trash, Docker data, database data folders, system folders), or a path outside the root. It drops recommendations below 10 MB. The rules are in `internal/scan/<os>_rules.go`.
 
+**User folders.** They are `~/Documents`, `~/Desktop`, `~/Pictures`, `~/Movies`, `~/Music`, `~/Videos`, `~/.config`, `~/.kube`, `~/.aws`, `~/.ssh`, `~/.gnupg` and `~/.towertail`. The `node_modules` and project rules make no target in them, in a path with a `.git` part or, on macOS, in a path with a combining mark. One such target refuses the full order.
+
+**Project folders.** On macOS, `project-build` (`.build`, `target`) and `project-output` (`dist`, `build`, `out`, `.venv`) find these folders next to a project marker file. All of these must be true:
+
+- The folder is 10 MB or more.
+- Git ignores the folder and tracks no file in it.
+- The work tree is not the home folder or a folder above it.
+- No file of the folder, of the project or of the work tree changed in the last 30 days. The sampler does not look in `.git`, `node_modules` or other project folders for the age of the work tree.
+- A folder of `project-output` holds no `.git`.
+
+The scan does not look in `node_modules`, `vendor`, `site-packages`, app bundles, `~/Library` or hidden folders, but it looks in `.wt`, `.worktrees` and `.claude`. The sampler runs Git from a fixed absolute path (Command Line Tools, Xcode, `/opt/homebrew/bin` or `/usr/local/bin`), with no shell, `core.fsmonitor` and `core.hooksPath` off, no `GIT_*` variable of the environment and a 10 s limit for each call. With no Git, there is no project rec.
+
 ```json
 {"t":"error","v":1,"message":"lstat /missing: no such file or directory"}
 {"t":"cancelled","v":1}
@@ -409,7 +421,8 @@ Then the sampler runs the items in order. A delete item runs in an `os.Root` tha
 
 - No part of the path below the root is a symlink.
 - `dev`, `ino` and `kind` match the fingerprint, and the device is the device of the allow root.
-- A file item matches `size` and `mtime`. A folder item matches `mtime`, except for the cache and build output rules, whose folders change all the time.
+- A file item matches `size` and `mtime`. A folder item matches `mtime`, except for the cache and build output rules, whose folders change all the time. The project rules match `mtime` too.
+- For an item of a project rule, the sampler reads the disk again and checks the conditions of the project folder ("Project folders" above), except the size. A read error keeps the folder. The item id is part of the signed order, so the order selects this check.
 - The sampler opens the item (a folder item as an `os.Root`, a file item through its parent folder) and checks again that the open folder or file has the `dev` and `ino` of the fingerprint. So a parent folder that changes after the checks cannot move the delete to another inode.
 - The real path of the open allow root and of the open item (`F_GETPATH` on macOS, `/proc/self/fd` on Linux) is not on the never list.
 - The measured size is at most `bytes × 1.5 + 1 GB`.

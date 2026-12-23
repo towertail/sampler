@@ -17,6 +17,7 @@ import (
 	"time"
 
 	"github.com/towertail/sampler/internal/daemon"
+	"github.com/towertail/sampler/internal/scan"
 	"github.com/towertail/sampler/pkg/cleanup"
 	"github.com/towertail/sampler/pkg/schema"
 )
@@ -41,7 +42,9 @@ type Config struct {
 	Now       func() time.Time
 	Tools     ToolRunner
 	// Never replaces the built-in never list. Tests set it.
-	Never  *NeverList
+	Never *NeverList
+	// Git checks project folders.
+	Git    scan.GitCheck
 	Stderr io.Writer
 }
 
@@ -73,6 +76,9 @@ func NewRunner(cfg Config) (*Runner, error) {
 	}
 	if cfg.Tools == nil {
 		cfg.Tools = NewExecTools()
+	}
+	if cfg.Git == nil {
+		cfg.Git = scan.NewGit()
 	}
 	if cfg.Stderr == nil {
 		cfg.Stderr = io.Discard
@@ -401,8 +407,17 @@ func (r *Runner) runItem(ctx context.Context, pol Policy, it schema.CleanupItem,
 	if rp, err := fdPath(root); err != nil || r.never.Blocks(rp) {
 		return skipped(it.ID, "the real path of the allow root is on the never list, or it is not known")
 	}
-	if err := checkItem(root, rootDev, rel, it, cacheKind(r.cfg.GOOS, it.ID)); err != nil {
+	// The folder mtime of a cache changes all the time. A project folder
+	// is build output too, but it must not change.
+	rule, _ := ruleOf(r.cfg.GOOS, it.ID)
+	cache := !rule.Project && (rule.Kind == schema.KindCache || rule.Kind == schema.KindBuildOutput)
+	if err := checkItem(root, rootDev, rel, it, cache); err != nil {
 		return skipped(it.ID, shortReason(err.Error()))
+	}
+	if rule.Project {
+		if err := scan.CheckProjectDir(ctx, r.cfg.Git, it.Path, r.cfg.UserHome, r.cfg.Now()); err != nil {
+			return skipped(it.ID, shortReason(err.Error()))
+		}
 	}
 	if r.afterCheck != nil {
 		r.afterCheck()

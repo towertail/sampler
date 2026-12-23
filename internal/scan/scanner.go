@@ -62,6 +62,8 @@ type Scanner struct {
 	now  func() time.Time
 	// fs reads the filesystem that holds the root. Tests replace it.
 	fs func(root string) (*schema.ScanFS, error)
+	// git checks project folders. Nil gives no project recs.
+	git GitCheck
 }
 
 // NewScanner returns a Scanner for cfg.
@@ -76,7 +78,7 @@ func NewScanner(cfg Config) *Scanner {
 		cfg.MinFrac = DefaultMinFrac
 	}
 	home, _ := os.UserHomeDir()
-	s := &Scanner{cfg: cfg, os: runtime.GOOS, home: home, now: time.Now}
+	s := &Scanner{cfg: cfg, os: runtime.GOOS, home: home, now: time.Now, git: NewGit()}
 	s.fs = s.filesystem
 	return s
 }
@@ -137,7 +139,10 @@ func (s *Scanner) Run(ctx context.Context, progress func(schema.ScanProgress)) (
 		}
 	}
 
-	res := s.result(t, start, fsInfo, errs, inc)
+	res := s.result(ctx, t, start, fsInfo, errs, inc)
+	if err := ctx.Err(); err != nil {
+		return schema.ScanResult{}, err
+	}
 	if store != nil {
 		res.Mode = mode
 	}
@@ -222,10 +227,10 @@ func (s *Scanner) incremental(ctx context.Context, store *IndexStore, cur IndexM
 
 // result prunes the tree, finds the recommendations and makes the
 // result line. It does not set the user and the host name.
-func (s *Scanner) result(t *Tree, start time.Time, fsInfo *schema.ScanFS, errs []string, inc *schema.ScanIncremental) schema.ScanResult {
+func (s *Scanner) result(ctx context.Context, t *Tree, start time.Time, fsInfo *schema.ScanFS, errs []string, inc *schema.ScanIncremental) schema.ScanResult {
 	floor := t.Prune(s.cfg.MinBytes, s.cfg.MinFrac, s.cfg.MaxDepth)
 	t.categorize(s.home)
-	recs := RulesFor(s.os).Apply(t, s.home, start)
+	recs := RulesFor(s.os).Apply(ctx, t, s.home, start, s.git)
 	res := schema.ScanResult{
 		T:            schema.ScanLineResult,
 		V:            schema.ScanVersion,

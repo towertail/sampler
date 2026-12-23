@@ -75,7 +75,7 @@ func TestResultLimits(t *testing.T) {
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			s := &Scanner{cfg: Config{MaxDepth: 4, MinBytes: tc.minBytes, MinFrac: tc.minFrac}, os: "linux", home: "/home/dev", now: time.Now}
-			res := s.result(fakeTree("linux", "/data", files), goldenNow, nil, nil, nil)
+			res := s.result(context.Background(), fakeTree("linux", "/data", files), goldenNow, nil, nil, nil)
 			if l := res.Limits; l == nil || l.MaxDepth != 4 || l.MinBytes != tc.want {
 				t.Errorf("limits = %+v, want depth 4 and %d bytes", l, tc.want)
 			}
@@ -93,7 +93,7 @@ func TestSubtreeScan(t *testing.T) {
 		}
 	}
 	full := &Scanner{cfg: Config{MaxDepth: DefaultMaxDepth, MinBytes: DefaultMinBytes, MinFrac: DefaultMinFrac}, os: "darwin", home: "/Users/dev", now: time.Now}
-	fres := full.result(fakeTree("darwin", "/Users/dev", files), goldenNow, nil, nil, nil)
+	fres := full.result(context.Background(), fakeTree("darwin", "/Users/dev", files), goldenNow, nil, nil, nil)
 
 	// Library/Developer/Xcode is at depth 3. In the pruned tree it is
 	// the chain node Developer/Xcode.
@@ -105,7 +105,7 @@ func TestSubtreeScan(t *testing.T) {
 		}
 	}
 	part := &Scanner{cfg: Config{MaxDepth: fres.Limits.MaxDepth - 3, MinBytes: fres.Limits.MinBytes, MinFrac: 0}, os: "darwin", home: "/Users/dev", now: time.Now}
-	pres := part.result(fakeTree("darwin", "/Users/dev/"+sub, subFiles), goldenNow, nil, nil, nil)
+	pres := part.result(context.Background(), fakeTree("darwin", "/Users/dev/"+sub, subFiles), goldenNow, nil, nil, nil)
 
 	var want *schema.ScanNode
 	for i, n := range fres.Tree.C {
@@ -149,7 +149,7 @@ func TestSubtreeScan(t *testing.T) {
 func TestRulesBelowHome(t *testing.T) {
 	files := []fakeFile{{"Developer/Xcode/DerivedData/App-x/Build/o", 3 * gb, fresh}}
 	s := &Scanner{cfg: Config{MaxDepth: DefaultMaxDepth, MinBytes: DefaultMinBytes, MinFrac: DefaultMinFrac}, os: "darwin", home: "/Users/dev", now: time.Now}
-	res := s.result(fakeTree("darwin", "/Users/dev/Library", files), goldenNow, nil, nil, nil)
+	res := s.result(context.Background(), fakeTree("darwin", "/Users/dev/Library", files), goldenNow, nil, nil, nil)
 	if len(res.Recs) != 1 || res.Recs[0].ID != "xcode-derived-data" || res.Recs[0].Path != "~/Library/Developer/Xcode/DerivedData" {
 		t.Errorf("recs = %+v, want xcode-derived-data", res.Recs)
 	}

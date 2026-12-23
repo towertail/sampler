@@ -2,6 +2,7 @@ package scan
 
 import (
 	"bytes"
+	"context"
 	"encoding/json"
 	"flag"
 	"os"
@@ -96,6 +97,17 @@ var goldens = []golden{
 			{"Projects/tools/node_modules/x/y.js", 150 * mb, fresh},
 			{"Movies/clip.mov", 5 * gb, stale},
 			{"Documents/Taxes/2025.pdf", 2 * mb, stale},
+			{".bun/install/cache/react@19/index.js", 120 * mb, fresh},
+			{".cache/uv/archive-v0/a/x.so", 250 * mb, fresh},
+			{"Library/Caches/ms-playwright/chromium-1200/chrome", 400 * mb, stale},
+			{"Library/Caches/mise/node/node.tar.gz", 50 * mb, stale},
+			{"Library/Caches/golangci-lint/00/a-d", 90 * mb, fresh},
+			{"Library/Caches/pypoetry/cache/repositories/x", 70 * mb, stale},
+			{"Library/Caches/pypoetry/artifacts/aa/pkg.whl", 80 * mb, stale},
+			{"Library/Caches/pypoetry/virtualenvs/app-py3.12/lib/x.so", 500 * mb, stale},
+			{"Library/Caches/com.microsoft.VSCode.ShipIt/update.zip", 200 * mb, stale},
+			{"Library/Caches/towertail-updater/pending/app.zip", 100 * mb, stale},
+			{"Library/Group Containers/HUAQ24HBR6.dev.orbstack/data/data.img.raw", 30 * gb, fresh},
 		},
 	},
 	{
@@ -130,7 +142,7 @@ func (g golden) scanLines() ([]byte, error) {
 		home: g.home,
 		now:  func() time.Time { return goldenNow.Add(12340 * time.Millisecond) },
 	}
-	res := s.result(t, goldenNow, g.fs, []string{}, nil)
+	res := s.result(context.Background(), t, goldenNow, g.fs, []string{}, nil)
 	res.User = "dev"
 	res.Hostname = "dev-" + g.os
 

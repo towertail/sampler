@@ -1,12 +1,15 @@
 package scan
 
 import (
+	"context"
 	"fmt"
 	"maps"
 	"regexp"
+	"slices"
 	"sort"
 	"strings"
 	"time"
+	"unicode"
 
 	"github.com/towertail/sampler/pkg/schema"
 )
@@ -66,6 +69,9 @@ type Rule struct {
 	// docker_prune_images. Each target of the rule then gives an item
 	// with that action, and the target path is for size only.
 	Tool string
+	// Project marks a rule whose items need CheckProjectDir before a
+	// delete.
+	Project bool
 }
 
 // RuleSet is the rules for one OS and the paths that no rule can touch.
@@ -92,9 +98,50 @@ const minRecBytes = 10_000_000
 
 // Match is what a Matcher gets.
 type Match struct {
+	ctx  context.Context
 	t    *Tree
 	home string
 	now  time.Time
+	git  GitCheck
+}
+
+// UserFolders returns the folders of the user data and keys. Cleanup
+// deletes nothing in them.
+func UserFolders() []string {
+	return []string{
+		"~/Documents", "~/Desktop", "~/Pictures", "~/Movies", "~/Music", "~/Videos",
+		"~/.config", "~/.kube", "~/.aws", "~/.ssh", "~/.gnupg", "~/.towertail",
+	}
+}
+
+// cleanable reports whether cleanup can delete at path. One target that
+// it cannot delete refuses the full order.
+func (m *Match) cleanable(path string) bool {
+	// APFS compares names in one Unicode form, so the never list refuses
+	// a combining mark.
+	mark := func(r rune) bool { return unicode.Is(unicode.Mn, r) }
+	if m.t.OS == "darwin" && strings.IndexFunc(path, mark) >= 0 {
+		return false
+	}
+	for _, seg := range strings.Split(path, m.t.sep) {
+		if strings.EqualFold(seg, ".git") {
+			return false
+		}
+	}
+	for _, p := range UserFolders() {
+		if _, ok := m.t.rel(m.t.expand(p, m.home), path); ok {
+			return false
+		}
+	}
+	return true
+}
+
+// addTree adds the folder d as a target to remove.
+func (h *Hit) addTree(m *Match, d *Dir) {
+	full := m.Path(d)
+	h.Targets = append(h.Targets, Target{Path: full, Action: schema.ActionDeleteTree, FP: m.t.fingerprint(d), Bytes: d.bytes})
+	h.Nodes = append(h.Nodes, full)
+	h.Bytes += d.bytes
 }
 
 // RulesFor returns the rule set of an OS.
@@ -128,8 +175,8 @@ func (r RuleSet) Globs() []string {
 // Apply finds the recommendations, sets the ids of the nodes that they
 // point to, and returns them, safe ones first and the largest first in
 // each group. Call Prune first.
-func (r RuleSet) Apply(t *Tree, home string, now time.Time) []schema.ScanRec {
-	m := &Match{t: t, home: home, now: now}
+func (r RuleSet) Apply(ctx context.Context, t *Tree, home string, now time.Time, git GitCheck) []schema.ScanRec {
+	m := &Match{ctx: ctx, t: t, home: home, now: now, git: git}
 	sh := Shell{OS: t.OS, Home: home, sep: t.sep}
 	never := make([]string, 0, len(r.Never))
 	for _, p := range r.Never {
@@ -297,6 +344,45 @@ func toolHit(p string) Matcher {
 	}
 }
 
+// eachDir matches each folder in paths that the scan found, and removes
+// them as one rec.
+func eachDir(paths ...string) Matcher {
+	return func(m *Match) []Hit {
+		var h Hit
+		for _, p := range paths {
+			if d := m.Dir(p); d != nil && d.bytes > 0 {
+				h.addTree(m, d)
+			}
+		}
+		if h.Bytes == 0 {
+			return nil
+		}
+		return []Hit{h}
+	}
+}
+
+// suffixDirs matches the folders directly in parent whose names have
+// one of the suffixes.
+func suffixDirs(parent string, suffixes ...string) Matcher {
+	return func(m *Match) []Hit {
+		d := m.Dir(parent)
+		if d == nil {
+			return nil
+		}
+		var h Hit
+		for _, k := range d.kids {
+			match := slices.ContainsFunc(suffixes, func(s string) bool { return strings.HasSuffix(k.name, s) })
+			if match && k.bytes > 0 && m.cleanable(m.Path(k)) {
+				h.addTree(m, k)
+			}
+		}
+		if h.Bytes == 0 {
+			return nil
+		}
+		return []Hit{h}
+	}
+}
+
 // anyDir matches the first folder in paths that the scan found.
 func anyDir(paths ...string) Matcher {
 	return func(m *Match) []Hit {
@@ -444,11 +530,8 @@ func staleNodeModules(age time.Duration) Matcher {
 				if k.name != "node_modules" {
 					continue
 				}
-				if d.marks&markProject != 0 && k.bytes > 0 && newestOutside(d, k) < limit {
-					full := m.Path(k)
-					h.Targets = append(h.Targets, Target{Path: full, Action: schema.ActionDeleteTree, FP: m.t.fingerprint(k), Bytes: k.bytes})
-					h.Nodes = append(h.Nodes, full)
-					h.Bytes += k.bytes
+				if d.marks&markProject != 0 && k.bytes > 0 && newestOutside(d, k) < limit && m.cleanable(m.Path(k)) {
+					h.addTree(m, k)
 				}
 			}
 			for _, k := range d.kids {

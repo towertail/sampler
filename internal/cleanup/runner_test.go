@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"math"
 	"os"
+	"os/exec"
 	"path/filepath"
 	"strings"
 	"testing"
@@ -645,5 +646,56 @@ func TestPolicyReportOfRunner(t *testing.T) {
 	must(t, os.Chmod(h.th.CleanupPath(), 0o644))
 	if rep := h.r.PolicyReport(); rep.Enabled || rep.Error == "" {
 		t.Errorf("bad file: report = %+v", rep)
+	}
+}
+
+// TestRunnerProjectDir runs a project item with the real Git.
+func TestRunnerProjectDir(t *testing.T) {
+	cases := map[string]struct {
+		change func(repo, target string, at time.Time) error
+		// want is a part of the skip reason. Empty means deleted.
+		want string
+	}{
+		"idle": {func(string, string, time.Time) error { return nil }, ""},
+		"source changed": {func(repo, _ string, at time.Time) error {
+			return os.Chtimes(filepath.Join(repo, "main.swift"), at, at)
+		}, "changed in the last 30 days"},
+		"folder mtime changed": {func(_, target string, at time.Time) error {
+			return os.Chtimes(target, at, at)
+		}, "mtime"},
+	}
+	for name, c := range cases {
+		t.Run(name, func(t *testing.T) {
+			git, err := exec.LookPath("git")
+			if err != nil {
+				t.Skip("no git")
+			}
+			h := newHost(t)
+			t.Setenv("HOME", h.home)
+			t.Setenv("XDG_CONFIG_HOME", h.home)
+			// The project rules are macOS rules.
+			h.r.cfg.GOOS = "darwin"
+			repo := h.dir("app", 0)
+			must(t, exec.Command(git, "init", "-q", repo).Run())
+			target := h.dir("app/.build", 100_000)
+			must(t, os.WriteFile(filepath.Join(repo, ".gitignore"), []byte(".build/\n"), 0o600))
+			must(t, os.WriteFile(filepath.Join(repo, "main.swift"), []byte("x"), 0o600))
+			old := h.now.Add(-60 * 24 * time.Hour)
+			for _, f := range []string{".gitignore", "main.swift", ".build/data.bin"} {
+				must(t, os.Chtimes(filepath.Join(repo, f), old, old))
+			}
+			pl := h.sign(h.order(h.item("project-build/1", schema.ActionDeleteTree, target)))
+			must(t, c.change(repo, target, h.now.Add(-time.Hour)))
+			it := h.run(pl).Items[0]
+			if c.want == "" {
+				if it.State != schema.CleanupItemDeleted || exists(target) {
+					t.Errorf("item = %+v, want deleted", it)
+				}
+				return
+			}
+			if it.State != schema.CleanupItemSkipped || !strings.Contains(it.Reason, c.want) || !exists(target) {
+				t.Errorf("item = %+v, want skipped: %s", it, c.want)
+			}
+		})
 	}
 }

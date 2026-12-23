@@ -7,6 +7,7 @@ import (
 	"os"
 	"path"
 	"path/filepath"
+	"slices"
 	"strings"
 	"unicode"
 
@@ -48,11 +49,7 @@ func BuiltinNever(goos, home string) NeverList {
 		}
 	default:
 		n.exact = []string{"/", home, "/home", "/var", "/tmp", "/opt", "/srv", "/mnt", "/media"}
-		n.tree = []string{
-			"/usr", "/bin", "/sbin", "/etc", "/dev",
-			h("Documents"), h("Desktop"), h("Pictures"), h("Movies"), h("Music"), h("Videos"),
-			h(".ssh"), h(".gnupg"), h(".towertail"), h(".config"), h(".kube"), h(".aws"),
-		}
+		n.tree = []string{"/usr", "/bin", "/sbin", "/etc", "/dev"}
 		switch goos {
 		case "darwin":
 			n.exact = append(n.exact, "/Users", "/Volumes", h("Library"), h("Library/Application Support"), h("Library/Containers"))
@@ -63,7 +60,11 @@ func BuiltinNever(goos, home string) NeverList {
 			n.tree = append(n.tree, "/boot", "/proc", "/sys", "/run", "/root", "/lib", "/lib32", "/lib64", "/var/lib", "/var/db", "/nix/store", "/snap")
 		}
 	}
-	for _, p := range scan.RulesFor(goos).Never {
+	paths := scan.RulesFor(goos).Never
+	if goos != "windows" {
+		paths = slices.Concat(scan.UserFolders(), paths)
+	}
+	for _, p := range paths {
 		if rest, ok := strings.CutPrefix(p, "~/"); ok {
 			p = h(rest)
 		}

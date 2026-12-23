@@ -1,6 +1,7 @@
 package scan
 
 import (
+	"context"
 	"os"
 	"os/exec"
 	"path/filepath"
@@ -211,7 +212,7 @@ func TestNeverList(t *testing.T) {
 		},
 		Never: []string{"~/.cache/huge/docker", "~/keep"},
 	}
-	recs := rs.Apply(tree, "/home/dev", goldenNow)
+	recs := rs.Apply(context.Background(), tree, "/home/dev", goldenNow, nil)
 	if len(recs) != 0 {
 		t.Errorf("recs = %+v, want none: each one is in or above a never path", recs)
 	}
@@ -223,7 +224,7 @@ func TestRecsOutsideRoot(t *testing.T) {
 	rs := RuleSet{OS: "linux", Rules: []Rule{{ID: "apt", Group: Safe, Match: func(*Match) []Hit {
 		return []Hit{{Targets: []Target{{Path: "/var/cache/apt"}}, Bytes: 100 * mb}}
 	}}}}
-	if recs := rs.Apply(tree, "/home/dev", goldenNow); len(recs) != 0 {
+	if recs := rs.Apply(context.Background(), tree, "/home/dev", goldenNow, nil); len(recs) != 0 {
 		t.Errorf("recs = %+v, want none for a target outside the root", recs)
 	}
 }
@@ -238,7 +239,7 @@ func TestRecsUniqueIDsAndOrder(t *testing.T) {
 	files = append(files, fakeFile{"home/dev/.npm/_cacache/x", 20 * mb, fresh})
 	tree := fakeTree("linux", "/", files)
 	tree.Prune(DefaultMinBytes, DefaultMinFrac, DefaultMaxDepth)
-	recs := RulesFor("linux").Apply(tree, "/home/dev", goldenNow)
+	recs := RulesFor("linux").Apply(context.Background(), tree, "/home/dev", goldenNow, nil)
 	var ids []string
 	for _, r := range recs {
 		ids = append(ids, r.ID)
@@ -261,6 +262,8 @@ func TestStaleNodeModules(t *testing.T) {
 		{"p/old/node_modules/dep/node_modules/z", 50 * mb, stale},
 		{"p/.hidden/proj/package.json", 100, stale},
 		{"p/.hidden/proj/node_modules/q", 300 * mb, stale},
+		{"Documents/proj/package.json", 100, stale},
+		{"Documents/proj/node_modules/q", 300 * mb, stale},
 	}
 	tree := fakeTree("linux", "/home/dev", files)
 	tree.Prune(DefaultMinBytes, DefaultMinFrac, DefaultMaxDepth)
@@ -388,7 +391,7 @@ func recByID(t *testing.T, recs []schema.ScanRec, id string) schema.ScanRec {
 func TestRecItems(t *testing.T) {
 	tree := fakeTree("darwin", "/Users/dev", []fakeFile{{"Library/Developer/Xcode/DerivedData/App-x/Build/a.o", 300 * mb, fresh}})
 	tree.Prune(DefaultMinBytes, DefaultMinFrac, DefaultMaxDepth)
-	rec := recByID(t, RulesFor("darwin").Apply(tree, "/Users/dev", goldenNow), "xcode-derived-data")
+	rec := recByID(t, RulesFor("darwin").Apply(context.Background(), tree, "/Users/dev", goldenNow, nil), "xcode-derived-data")
 	d := tree.find("/Users/dev/Library/Developer/Xcode/DerivedData")
 	want := schema.CleanupItem{
 		ID: "xcode-derived-data/1", Action: schema.ActionDeleteTree,
@@ -406,7 +409,7 @@ func TestRecItems(t *testing.T) {
 func TestRecItemsGlob(t *testing.T) {
 	tree := fakeTree("darwin", "/Users/dev", []fakeFile{{"Downloads/a.dmg", 200 * mb, stale}, {"Downloads/b.pdf", 50 * mb, stale}})
 	tree.Prune(DefaultMinBytes, DefaultMinFrac, DefaultMaxDepth)
-	rec := recByID(t, RulesFor("darwin").Apply(tree, "/Users/dev", goldenNow), "installers")
+	rec := recByID(t, RulesFor("darwin").Apply(context.Background(), tree, "/Users/dev", goldenNow, nil), "installers")
 	if len(rec.Items) != 1 {
 		t.Fatalf("items = %+v, want one", rec.Items)
 	}
@@ -419,7 +422,7 @@ func TestRecItemsGlob(t *testing.T) {
 func TestElevatedRecHasNoItems(t *testing.T) {
 	tree := fakeTree("linux", "/", []fakeFile{{"var/cache/apt/archives/x.deb", 80 * mb, fresh}})
 	tree.Prune(DefaultMinBytes, DefaultMinFrac, DefaultMaxDepth)
-	rec := recByID(t, RulesFor("linux").Apply(tree, "/home/dev", goldenNow), "apt-archives")
+	rec := recByID(t, RulesFor("linux").Apply(context.Background(), tree, "/home/dev", goldenNow, nil), "apt-archives")
 	if len(rec.Items) != 0 || len(rec.Cmd.Sh) == 0 || !rec.Elevated {
 		t.Errorf("rec = %+v, want elevated with commands and no items", rec)
 	}
@@ -434,7 +437,7 @@ func TestToolRuleSkipsNeverList(t *testing.T) {
 	tree.Prune(DefaultMinBytes, DefaultMinFrac, DefaultMaxDepth)
 	rs := RulesFor("darwin")
 	rs.Rules = append(rs.Rules, Rule{ID: "docker-delete", Group: Safe, Kind: schema.KindImages, Regen: schema.RegenDownload, Actions: actTree, Match: wholeDir("~/Library/Containers/com.docker.docker/Data/vms")})
-	recs := rs.Apply(tree, "/Users/dev", goldenNow)
+	recs := rs.Apply(context.Background(), tree, "/Users/dev", goldenNow, nil)
 	if len(recs) != 1 {
 		t.Fatalf("recs = %+v, want only docker-images", recs)
 	}
@@ -456,7 +459,7 @@ func TestToolRuleSkipsNeverList(t *testing.T) {
 	rs = RuleSet{OS: "darwin", Rules: []Rule{{ID: "t", Group: Safe, Tool: schema.ActionDockerPruneImages, Match: func(*Match) []Hit {
 		return []Hit{{Targets: []Target{{Path: "/Users/dev/Library/x", Bytes: gb}}, Bytes: gb}}
 	}}}}
-	if recs := rs.Apply(tree, "/Users/dev", goldenNow); len(recs) != 0 {
+	if recs := rs.Apply(context.Background(), tree, "/Users/dev", goldenNow, nil); len(recs) != 0 {
 		t.Errorf("recs = %+v, want none outside the root", recs)
 	}
 }
@@ -468,7 +471,10 @@ func TestGoldenRecItems(t *testing.T) {
 	for _, g := range goldens {
 		tree := fakeTree(g.os, g.root, g.files, g.dirs...)
 		tree.Prune(DefaultMinBytes, DefaultMinFrac, DefaultMaxDepth)
-		for _, rec := range RulesFor(g.os).Apply(tree, g.home, goldenNow) {
+		for _, rec := range RulesFor(g.os).Apply(context.Background(), tree, g.home, goldenNow, nil) {
+			if strings.Contains(rec.Path, "virtualenvs") {
+				t.Errorf("%s/%s: rec for virtualenvs: %s", g.os, rec.ID, rec.Path)
+			}
 			if rec.Elevated {
 				if len(rec.Items) != 0 {
 					t.Errorf("%s/%s: elevated rec with items", g.os, rec.ID)
