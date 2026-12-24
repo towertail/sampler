@@ -11,6 +11,9 @@ const (
 	// ControlKindDiskCleanup carries a signed cleanup order. The payload
 	// is a DiskCleanupPayload.
 	ControlKindDiskCleanup = "disk_cleanup"
+	// ControlKindSignedStop carries a signed stop order. The payload is
+	// a SignedStopPayload.
+	ControlKindSignedStop = "signed_stop"
 )
 
 // AllowHeader lists the orders that the sampler accepts, comma separated.

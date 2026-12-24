@@ -160,8 +160,11 @@ func SignCount(a schema.CleanupApproval) (uint32, error) {
 // credential id. Each approval must verify. Two approvals of one key
 // count as one. It needs min distinct keys (at least 1) and returns them.
 func VerifyOrder(o schema.CleanupOrder, approvals []schema.CleanupApproval, keys []Key, min int) ([]Key, error) {
+	return verifyApprovals(OrderHash(o), approvals, keys, min)
+}
+
+func verifyApprovals(hash [32]byte, approvals []schema.CleanupApproval, keys []Key, min int) ([]Key, error) {
 	min = max(min, 1)
-	hash := OrderHash(o)
 	var signed []Key
 	for _, a := range approvals {
 		d, err := decodeApproval(a)
