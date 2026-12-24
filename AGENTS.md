@@ -10,12 +10,14 @@ Guidance for coding agents in this repo.
 
 ```bash
 go build ./cmd/sampler
-go test ./...
+go test ./<package>/       # each impacted package
 go vet ./...
 gofmt -l .                 # must print nothing
 scripts/build.sh           # all 7 triples
 goreleaser check           # release config
 ```
+
+Run only the impacted tests: the tests of the code that you change, of the direct callers of a changed exported name, and of the readers of a changed shared file (a contract, a schema, a fixture). They must cover each changed behavior. Do not run all tests. CI runs them.
 
 ## Rules
 
