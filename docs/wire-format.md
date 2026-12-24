@@ -284,9 +284,9 @@ The `scan` subcommand has its own flags (§3.4). The `agents` and `kill` subcomm
 ### 3.5 Push mode (experimental)
 
 ```
-towertail-sampler push --endpoint <url> --token-file <file> [--allow-control] [--allow-disk-scan]
-towertail-sampler start --endpoint <url> --token-file - [--allow-control] [--allow-disk-scan] [--no-proc-cwd] [--no-agents] [--no-docker] [--no-nfs-log] [--boot auto|linger|launchagent|cron|none]
-towertail-sampler start [--allow-control[=false]] [--allow-disk-scan[=false]] [--no-proc-cwd[=false]] [--no-agents[=false]] [--no-docker[=false]] [--no-nfs-log[=false]]
+towertail-sampler push --endpoint <url> --token-file <file> [--allow-disk-scan]
+towertail-sampler start --endpoint <url> --token-file - [--allow-disk-scan] [--no-proc-cwd] [--no-agents] [--no-docker] [--no-nfs-log] [--boot auto|linger|launchagent|cron|none]
+towertail-sampler start [--allow-disk-scan[=false]] [--no-proc-cwd[=false]] [--no-agents[=false]] [--no-docker[=false]] [--no-nfs-log[=false]]
 towertail-sampler start | stop | status
 ```
 
@@ -294,14 +294,13 @@ Push mode sends samples over HTTPS to a Towertail server. The server contract is
 
 | Flag | Default | Purpose |
 |---|---|---|
-| `--allow-control` | off | Do the `kill_process` control messages. They also stop the children (see "Kill" below). `start` saves the value as `allow_control` in `sampler.json`. |
 | `--allow-disk-scan` | off | Do the `disk_scan` control messages. `start` saves the value as `allow_disk_scan` in `sampler.json`. |
 | `--interval <dur>` | 10s | Sample cadence. `push` and `start` both use this default. The server can change it with an ingest reply. |
 | `--no-proc-cwd` | off | Do not send `cwd` and `repo`. `start` saves the value as `no_proc_cwd` in `sampler.json`. |
 | `--no-agents` | off | Do not send `agents` and `agent_pid`. `start` saves the value as `no_agents` in `sampler.json`. |
 | `--no-docker` | off | Do not read Docker for `health.docker`. `start` saves the value as `no_docker` in `sampler.json`. |
 | `--no-nfs-log` | off | Do not read the kernel log for NFS events. `start` saves the value as `no_nfs_log` in `sampler.json`. |
-| `--heartbeat <dur>` | 15s | Time between polls of `GET /v1/control/next`. The sampler polls when `--allow-control` or `--allow-disk-scan` is on, when agents are on (no `--no-agents`), because `agent_detail` is on by default, and when `cleanup.yaml` was there at start. |
+| `--heartbeat <dur>` | 15s | Time between polls of `GET /v1/control/next`. The sampler polls when `--allow-disk-scan` is on, when agents are on (no `--no-agents`), because `agent_detail` is on by default, and when `cleanup.yaml` was there at start. |
 
 **Send timing.** The sampler sends each sample as soon as it has collected it. The flush period is the longest wait. After a good send, the sampler sends the rest of the buffer at once, in batches. `push` has the flags `--flush` (default 5 s) and `--batch` (default 10). `start` has no such flags, and it uses these defaults. A sample never waits for a slow tier-2 collector (§4, "Tiers"), so a sample takes about 4 s at most. A collection that takes longer than the interval writes `push: sample took …` in the log, at most once a minute.
 
@@ -311,11 +310,10 @@ Push mode sends samples over HTTPS to a Towertail server. The server contract is
 
 | Value | When |
 |---|---|
-| `control` | `--allow-control` is on. |
 | `disk_scan` | `--allow-disk-scan` is on. |
 | `cleanup` | The sampler loaded a cleanup policy (`cleanup.yaml`) at start. |
 
-An empty value means that the sampler accepts none of these orders. An example is `X-Towertail-Allow: control,disk_scan`. A sampler older than v1.14.0 sends no header. The server then does not know the switches.
+An empty value means that the sampler accepts none of these orders. An example is `X-Towertail-Allow: disk_scan,cleanup`. A sampler older than v1.14.0 sends no header. The server then does not know the switches.
 
 | Reply | The sampler |
 |---|---|
@@ -331,7 +329,7 @@ An empty value means that the sampler accepts none of these orders. An example i
 
 **Background mode.** `start` keeps the sampler running with no sudo and no service setup. It works on Linux and macOS. On Windows, `start`, `stop` and `boot` print `unsupported on windows` and exit with code 2.
 
-- `start` with `--endpoint` and `--token-file` saves the config (`sampler.json`) and the token (`sampler.token`, mode 0600). `--token-file -` reads one line from stdin. The token is never in argv. `start` with no flag reads the saved files. `start --no-proc-cwd[=false]` with no `--endpoint`, `--token-file` or `--join` changes only `no_proc_cwd` in the saved config. `start --no-agents[=false]`, `start --no-docker[=false]`, `start --no-nfs-log[=false]`, `start --allow-control[=false]` and `start --allow-disk-scan[=false]` work in the same way for `no_agents`, `no_docker`, `no_nfs_log`, `allow_control` and `allow_disk_scan`. When such a flag changes a saved value and the sampler runs, `start` stops the sampler (as `stop` does) and starts it again with the saved config. It prints `restarted, pid N`. In `linger` and `launchagent` mode the service starts the sampler again. When no saved value changes, `start` prints `already running, pid N`. A new config from `--endpoint` keeps the saved `no_proc_cwd`, `no_agents`, `no_docker` and `no_nfs_log` when the flag is not set. With no saved config it exits with code 2 and the message `not set up: run start with --endpoint and --token-file`.
+- `start` with `--endpoint` and `--token-file` saves the config (`sampler.json`) and the token (`sampler.token`, mode 0600). `--token-file -` reads one line from stdin. The token is never in argv. `start` with no flag reads the saved files. `start --no-proc-cwd[=false]` with no `--endpoint`, `--token-file` or `--join` changes only `no_proc_cwd` in the saved config. `start --no-agents[=false]`, `start --no-docker[=false]`, `start --no-nfs-log[=false]` and `start --allow-disk-scan[=false]` work in the same way for `no_agents`, `no_docker`, `no_nfs_log` and `allow_disk_scan`. When such a flag changes a saved value and the sampler runs, `start` stops the sampler (as `stop` does) and starts it again with the saved config. It prints `restarted, pid N`. In `linger` and `launchagent` mode the service starts the sampler again. When no saved value changes, `start` prints `already running, pid N`. A new config from `--endpoint` keeps the saved `no_proc_cwd`, `no_agents`, `no_docker` and `no_nfs_log` when the flag is not set. With no saved config it exits with code 2 and the message `not set up: run start with --endpoint and --token-file`.
 - `start --join <token> [--name <name>]` trades a one-use join token for a sampler token (`POST /v1/sampler/join`, `docs/wire.md` §3.0.1) and saves the token that comes back, not the join token. The request has the host name (`--name`, default: the host name) and `host.machine_id`, so that a second install on the same host makes no second node. An `endpoint` in the reply replaces `--endpoint`. A rejected join token or a full plan gives exit code 2.
 - `scripts/install.sh --join <token> --name <name> [--endpoint <url>] [--version <x.y.z>]` is a release asset. It needs no sudo. It downloads `towertail-sampler-<os>-<arch>` to `~/.towertail/bin/`, checks the SHA-256 against `manifest.json` of the release, runs `start --join ... --boot auto` and prints the `status` JSON.
 - `--boot` sets the entry that starts the sampler after a reboot. The default is the saved value, else `auto`. A failure prints a warning and the start goes on.
@@ -371,22 +369,53 @@ An empty value means that the sampler accepts none of these orders. An example i
 - When the scan stops with no last line, the sampler posts an `error` line.
 - The sampler writes no scan data to disk, except the size index of §3.4 when the message asks for it.
 
-**Agent detail.** On an `agent_detail` message, the sampler reads the detail of one process and its AI agent (§3.6) and sends it. The gate is the agents feature: the message works by default and `--no-agents` turns it off. It needs no `--allow-control`.
+**Agent detail.** On an `agent_detail` message, the sampler reads the detail of one process and its AI agent (§3.6) and sends it. The gate is the agents feature: the message works by default and `--no-agents` turns it off. It needs no other switch.
 
 - The payload is `{"job_id":"…","pid":N,"start_ts":"…"}`. The sampler runs the read in the push process, with a limit of 10 s. It runs one job at a time.
 - It gzips the `AgentDetail` JSON and sends it with `PUT /v1/agents/{job}/detail` (no wrapper). It tries again 3 times after a network error, 429 or 5xx, as for a scan result. A read that fails (the process is gone or the start time differs) sends the body `{"v":1,"ts":"…","pid":N,"start_ts":"…","chain":[],"tree":[],"error":"…"}`.
 - With `--no-agents`, the sampler sends `{"error":"agent detail is off on this host: run the sampler without --no-agents"}`. For a second job while one runs, it sends `{"error":"an agent detail job already runs"}`.
 - The sampler writes no detail data to disk.
 
-**Kill.** A `kill_process` message needs `--allow-control`. The payload is `{"pid":N,"start_ts":"…","tree":true,"grace_s":5}`. Only `pid` is required.
+**Kill.** The sampler does no `kill_process` message. An unsigned message never stops a process. The sampler logs the unknown kind. `push` and `start` accept the `--allow-control` flag of older versions, and it has no effect. An old `allow_control` key in `sampler.json` has no effect. The `kill` subcommand (§3.7) stops processes for a user of the host.
 
-- A payload with only `pid` sends SIGKILL to that process (Windows: `taskkill /F`). This is the behavior of older samplers, which ignore the other keys.
-- With `start_ts`, the sampler compares it with the start time of the process and refuses a pid that has a new start time. It also checks the start time again before each signal that follows the grace wait.
-- With `tree`, the sampler stops the process and all its descendants, deepest first.
-- It sends SIGTERM to each target, waits `grace_s` seconds (default 5 when `start_ts` or `tree` is set, and at most 60), and then sends SIGKILL to each target that still runs with the same start time. The wait polls the process table every 100 ms and ends when all targets are gone. A message with `tree` or `start_ts` and no `grace_s` uses 5 s.
-- Windows has no SIGTERM. With a grace, the sampler runs `taskkill /PID <pid> [/T]` for the root (`/T` only with `tree`), waits, and then runs `taskkill /PID <pid> /F` for each target that still runs, deepest first. With no grace it runs `/F` for each target.
-- It refuses pid 0, pid 1, the sampler itself, and any target list that holds an ancestor of the sampler. A refusal sends no signal.
-- The stop runs in its own goroutine, so a grace wait does not stop the heartbeat. The sampler logs `push: kill_process: …`.
+**Signed stop.** A `signed_stop` message carries a stop order that an approver signed with a passkey:
+
+```json
+{"id":"…","kind":"signed_stop","payload":{
+  "order":{"v":1,"id":"…","node_id":"…","machine_id":"…","pid":4242,"start_ts":"2026-04-20T19:01:12.000Z","tree":true,
+           "issued_ts":1790000000,"expires_ts":1790000120,"nonce":"<base64url of 16 random bytes>"},
+  "approval":{"credential_id":"…","authenticator_data":"…","client_data_json":"…","signature":"…"}}}
+```
+
+The approval has the form of a cleanup approval. The sampler handles the message when `~/.towertail/cleanup.yaml` was there at start. With no host file at start, it sends a `refused` report with the code `stop_off`. A sampler that runs as root accepts stops.
+
+**Stop hash.** `pkg/cleanup.StopHash` is the SHA-256 of a list of netstrings: `towertail-stop-order-v1`, `v`, `id`, `node_id`, `machine_id`, `pid`, `start_ts`, `tree` (`1` or `0`), `issued_ts`, `expires_ts`, `nonce`. The WebAuthn challenge is the 32 hash bytes. The tag is not the tag of a cleanup order, so one signature never verifies as the other. `testdata/stop-order-v1.json` holds test vectors. Each release has it as an asset.
+
+**Stop checks.** The first check that fails refuses the stop with its code, and no signal goes out. A stop can run while a cleanup order runs. Stops run one at a time.
+
+| Code | Check |
+|---|---|
+| `unsupported_os` | The OS is macOS or Linux. |
+| `stop_off`, `bad_policy` | The host file is there, is safe (§3.8) and has `stop_enabled: true`. |
+| `unknown_key`, `bad_signature` | The approval verifies with a pinned key, as for a cleanup order. One approval is enough: `min_approvers` is for cleanup only. |
+| `wrong_host` | `node_id` and `machine_id` are those of the host. |
+| `expired` | `issued_ts` ≤ now + 2 min, now < `expires_ts`, and `expires_ts − issued_ts` is more than 0 and at most 2 min. |
+| `not_allowed` | `v` is 1, `id` is set, `pid` is more than 1, and `start_ts` has the exact form `2026-04-20T19:01:12.000Z`. |
+| `replay`, `bad_signature` | The nonce, the order id and the signature counter, as for a cleanup order. Stops and cleanup share `cleanup.state.json`. |
+| `rate_limited` | The host accepted fewer than 5 stops in the last hour. The count includes each order that passes these checks, also when the stop then fails. It stays after a restart. |
+| `bad_policy` | The sampler saves the state and writes the `accepted` line of `cleanup.log`. |
+| `gone` | The process is there and has the start time of the order. |
+| `protected` | The targets are not pid 0, pid 1, the sampler or an ancestor of the sampler. |
+
+The sampler then stops the process, and with `tree` its descendants, as §3.7 does, with a grace of 5 s.
+
+**Stop report.** The sampler sends the report with `PUT /v1/stop-orders/{id}/report` (gzip, retries as for a scan result):
+
+```json
+{"v":1,"order_id":"…","state":"done","approver":"SHA256:…","termed":[4242],"killed":[],"gone":[],"started_ts":"…"}
+```
+
+`state` is `done`, `refused` or `failed`. A refused report has `code` and `reason`. `failed` means that the checks passed and a signal gave an error. It has a `reason`.
 
 **Signed cleanup.** A `disk_cleanup` message carries a cleanup order that an admin signed with a passkey. The sampler handles it only when `~/.towertail/cleanup.yaml` was there when the sampler started (§3.8). Then the heartbeat also runs. With no host file at start, the sampler sends a `cleanup_off` report and deletes nothing. A new host file needs a sampler restart. A change to a host file that was there at start applies to the next order, because the sampler reads the file for each order.
 
@@ -443,9 +472,9 @@ A changed item is `skipped` with the reason. An I/O error is `failed`. When the 
 
 `state` is `done` or `refused`. A refused report has `code` and `reason`. An item `state` is `deleted`, `skipped` or `failed`. A tool item has `freed_bytes` 0.
 
-**Policy.** When cleanup is on, the heartbeat sends the policy with `PUT /v1/sampler/cleanup-policy` at start and after each change: `{"v":1,"enabled":true,"os":"darwin","runs_as_root":false,"error":"","allow":["/Users/a/Library/Caches"],"actions":["delete_tree"],"max_bytes_per_order":100000000000,"min_approvers":1,"approvers":[{"name":"…","fingerprint":"SHA256:…"}]}`. It holds no key.
+**Policy.** When cleanup is on, the heartbeat sends the policy with `PUT /v1/sampler/cleanup-policy` at start and after each change: `{"v":1,"enabled":true,"stop_enabled":false,"os":"darwin","runs_as_root":false,"error":"","allow":["/Users/a/Library/Caches"],"actions":["delete_tree"],"max_bytes_per_order":100000000000,"min_approvers":1,"approvers":[{"name":"…","fingerprint":"SHA256:…"}]}`. It holds no key.
 
-**Log.** Each order writes `~/.towertail/cleanup.log` (JSON lines, mode 0600, append only, one old file `cleanup.log.1` at 10 MB): one `refused` line with the code and the reason, or an `accepted` line, one `item` line for each item and a `done` line. When the `accepted` line cannot be written, the sampler refuses the order.
+**Log.** Each order writes `~/.towertail/cleanup.log` (JSON lines, mode 0600, append only, one old file `cleanup.log.1` at 10 MB): one `refused` line with the code and the reason, or an `accepted` line, one `item` line for each item and a `done` line. When the `accepted` line cannot be written, the sampler refuses the order. Each stop writes a `refused` line, or an `accepted` line and a `done` line, with `pid` and `tree`.
 
 ### 3.6 Agents subcommand
 
@@ -494,7 +523,7 @@ Output keys: `pid`, `start_ts`, `termed`, `killed`, `gone`, `error`. The arrays 
 - `gone`: the pids that ended before a signal.
 - A process that ends after SIGTERM is in `termed` only.
 
-The stop follows the rules of "Kill" in §3.5: the start time check before each signal, deepest first, SIGTERM then SIGKILL after the grace, and the refusal of pid 0, pid 1, the sampler and its ancestors. On Windows, with a grace and `--tree`, the command runs `taskkill /PID <pid> /T` for the root, waits, and runs `taskkill /PID <pid> /F` for each survivor, deepest first.
+The command checks the start time before each signal. It stops the deepest processes first. It sends SIGTERM, waits for the grace, and then sends SIGKILL to each target that still runs with the same start time. It refuses pid 0, pid 1, the sampler and each target list that holds an ancestor of the sampler. A refusal sends no signal. On Windows, with a grace and `--tree`, the command runs `taskkill /PID <pid> /T` for the root, waits, and runs `taskkill /PID <pid> /F` for each survivor, deepest first.
 
 Exit codes: 0 when the stop ran (also when some targets are in `gone`), 1 when the process is gone, has a new start time or is protected (the line has `error`), 2 for a bad flag (the line has `error`). The command ignores SIGHUP, so a closed SSH session does not end the stop between the two signals.
 
@@ -502,16 +531,22 @@ Exit codes: 0 when the stop ran (also when some targets are in `gone`), 1 when t
 
 ```
 towertail-sampler cleanup init [--allow PATH]... [--action NAME]... [--max-bytes 50GB] [--enable]
+towertail-sampler cleanup set [--enable[=false]] [--stop[=false]] [--allow PATH]... [--max-bytes 50GB]
+towertail-sampler cleanup pair start [--name NAME]
+towertail-sampler cleanup pair wait
+towertail-sampler cleanup pair accept FINGERPRINT
+towertail-sampler cleanup pair drop
 towertail-sampler cleanup trust [--name NAME]
 towertail-sampler cleanup trust --key-file FILE|- --credential-id ID --rp-id ID --origin URL... --name NAME [--node-id ID] [--yes]
 towertail-sampler cleanup untrust FINGERPRINT
 towertail-sampler cleanup status
 ```
 
-These commands set up `~/.towertail/cleanup.yaml`, the host file of signed cleanup (§3.5). No file means that cleanup is off.
+These commands set up `~/.towertail/cleanup.yaml`, the host file of signed cleanup and signed stops (§3.5). No file means that both are off. The two switches are independent.
 
 ```yaml
-enabled: true
+enabled: true                   # signed cleanup
+stop_enabled: false             # signed stops
 node_id: 7f3c…                  # set by cleanup trust
 approvers:
   - name: Fritz MacBook (Touch ID)
@@ -540,12 +575,17 @@ The sampler refuses a host file (`bad_policy`) when:
 | Command | Does |
 |---|---|
 | `init` | Writes the host file (mode 0600) when it is not there: `enabled: false` unless `--enable`, no keys, the allow roots of `--allow`, the delete actions unless `--action`. Refuses an allow root on the never list. |
+| `set` | Changes only the values of the given flags, and writes a new file when there is none. `--allow` replaces the list. It prints the policy as one JSON line (the form of the policy report). With no flag it writes nothing. |
+| `pair start` | Opens a pairing as `trust` does. Saves it in `~/.towertail/cleanup.pair.json` (mode 0600). Prints `{"code":"…","expires_ts":"…"}`. |
+| `pair wait` | Waits up to 15 s for the key. Prints `{"state":"waiting\|ready\|expired","name":"…","user":"…","fingerprint":"…"}`. It saves the key in the pairing file and pins nothing. |
+| `pair accept` | Pins the received key only when its fingerprint is `FINGERPRINT`. When there is no host file, it writes one with cleanup and stops off. It prints the policy as one JSON line. |
+| `pair drop` | Removes the pairing and its key. Prints `{}`. |
 | `trust` | Uses the saved endpoint and token of `start`. Opens a pairing (`POST /v1/sampler/cleanup-trust`) and prints the code. Polls `GET /v1/sampler/cleanup-trust/{id}` every 2 s for 10 min. Shows the key name, the user and the fingerprint, and asks `Trust this key? Compare the fingerprint with the app. [y/N]`. On `y` it adds the key and sets `node_id`. `--yes` is refused in this mode. A key name, user or node id with control characters (C0, C1, ESC, DEL, bidi controls or bad UTF-8) is refused with exit 1 and nothing changes. The code, the expiry and server errors are printed with these characters removed. |
 | `trust --key-file` | Local mode for the Mac app. No server. Reads the SPKI key (PEM, base64 or DER) from the file or stdin. `--yes` skips the question. `--node-id` sets `node_id`. |
 | `untrust` | Removes the key with the fingerprint. |
 | `status` | Prints the policy, the keys with fingerprints, the never list and the last 10 lines of `cleanup.log`. |
 
-The commands write the file through a temp file and refuse to write a bad file. Exit codes: 0 for success, 1 when the key is not trusted or not found or a pairing fails, 2 when the command runs as root, on Windows, with no known absolute home folder, with no host file, or with a bad host file or flag. A new host file needs a sampler restart.
+The commands write the file through a temp file and refuse to write a bad file. Exit codes: 0 for success, 1 when the key is not trusted or not found or a pairing fails, 2 on Windows, with no known absolute home folder, with a bad host file or flag, or with no host file for a command that needs one. `init` and `set --enable` also exit with 2 when they run as root. The other commands work as root, because a sampler of root accepts stops. A new host file needs a sampler restart.
 
 ---
 
@@ -954,7 +994,7 @@ The build script iterates the seven triples, runs the Go build, and writes `<tri
 - **Agent detail contract test.** `pkg/schema` decodes `testdata/agent-detail-v1.json` with unknown fields disallowed, and checks that the fixture holds each key of `AgentDetail`. The kill tests use fake process tables and, on unix, a process tree that the test starts itself.
 - **Scan contract test.** `internal/scan` makes `testdata/scan-<os>.ndjson` from fake trees (`go test ./internal/scan -run TestGoldenFixtures -update`) and fails when a fixture is out of date. The `testdata/scan-incremental*.ndjson` fixtures are written by hand. `pkg/schema` decodes each line with unknown fields disallowed and checks that the fixtures hold each key of the scan types. The scan tests check the plan items of each rec: action, absolute path, fingerprint and bytes. The scan tests also run each `sh` command in bash and each `pwsh` command in PowerShell (when it is installed) with awkward folder names.
 - **Plan digest test.** `pkg/cleanup` checks each vector of `testdata/cleanup-digest-v1.json` (`go test ./pkg/cleanup -update` writes it again). The Mac app and the web app keep a copy and check the same vectors.
-- **Order hash test.** `pkg/cleanup` checks each vector of `testdata/cleanup-order-v1.json` the same way. The WebAuthn tests sign assertions with a key that the test makes (`pkg/cleanup/cleanuptest`). `internal/cleanup` runs signed orders on temp folders: each refusal code, symlink swaps, a parent folder that changes after the checks, a new inode, the budget, an overflow of the item bytes, an entry on another device, and the host file modes. The never list tests check case folding, NFD names and file identity.
+- **Order hash test.** `pkg/cleanup` checks each vector of `testdata/cleanup-order-v1.json` and `testdata/stop-order-v1.json` the same way. The WebAuthn tests sign assertions with a key that the test makes (`pkg/cleanup/cleanuptest`). `internal/cleanup` runs signed stops with a fake stopper, and signed orders on temp folders: each refusal code, symlink swaps, a parent folder that changes after the checks, a new inode, the budget, an overflow of the item bytes, an entry on another device, and the host file modes. The never list tests check case folding, NFD names and file identity.
 - **Schema contract test** on the client side: decode the same fixture into the client `Sample` type and fail on unknown fields. Each sampler release ships `sample-v1.json`, `agent-detail-v1.json` and the `scan-<os>.ndjson` fixtures as assets for these tests.
 
 ---
