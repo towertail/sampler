@@ -182,6 +182,8 @@ const (
 	// minOrderInterval is the smallest interval that the sampler accepts from the server.
 	minOrderInterval = time.Second
 	maxReplyBytes    = 4 << 10
+	// maxControlBytes holds an order with the most items.
+	maxControlBytes = 4 << 20
 )
 
 type pusher struct {
@@ -576,7 +578,7 @@ func (p *pusher) pollControl(ctx context.Context) {
 		return
 	}
 	var msg schema.ControlNextResponse
-	if err := json.NewDecoder(resp.Body).Decode(&msg); err != nil {
+	if err := json.NewDecoder(io.LimitReader(resp.Body, maxControlBytes)).Decode(&msg); err != nil {
 		return
 	}
 	switch msg.Kind {

@@ -445,7 +445,7 @@ Each approval value is base64url with no padding (strict: unused bits are 0, so 
 | `wrong_host` | `node_id` is the `node_id` of the host file and `machine_id` is the machine id of the host. |
 | `expired` | `issued_ts` ≤ now + 2 min, now < `expires_ts`, and `expires_ts − issued_ts` ≤ 15 min. |
 | `replay`, `bad_signature` | The nonce is 16 bytes. The order id and the nonce were not used before (`cleanup.state.json`). The signature counter of each key is more than the last one, unless both are 0 (passkeys that sync give 0). The state keeps the counters by key fingerprint. A counter that does not go up is `bad_signature`. The sampler saves the state before it deletes. |
-| `not_allowed` | `v` is 1 and `id` is set. Each item id is unique. Each action is a known action and is in `actions` of the host file. Params are only the params of the action, in range. Only `delete_glob` has a glob, with no separator. Each delete item has a clean absolute path in an allow root, not on the never list, and a fingerprint. |
+| `not_allowed` | `v` is 1 and `id` is set. Each item id is unique. Each action is a known action and is in `actions` of the host file. Params are only the params of the action, in range. Only `delete_glob` has a glob, with no separator. The item id names a cleanup rule of this sampler, and the path, the action and the glob are ones that the rule can give. Each delete item has a clean absolute path in an allow root, not on the never list, and a fingerprint. |
 | `too_large` | The sum of the item bytes is at most `max_bytes_per_order`. The sum cannot overflow. |
 
 Then the sampler runs the items in order. A delete item runs in an `os.Root` that is open at its allow root (symlinks resolved, and checked again against the never list), so no path can go out of the root. Before each delete:
@@ -584,6 +584,8 @@ The sampler refuses a host file (`bad_policy`) when:
 | `trust --key-file` | Local mode for the Mac app. No server. Reads the SPKI key (PEM, base64 or DER) from the file or stdin. `--yes` skips the question. `--node-id` sets `node_id`. |
 | `untrust` | Removes the key with the fingerprint. |
 | `status` | Prints the policy, the keys with fingerprints, the never list and the last 10 lines of `cleanup.log`. |
+
+**Limit of the pairing.** The host gets the key from the server, and the user compares it with the key that the web page shows. If an attacker controls the server and the web page at the time of a pairing, both can show the key of the attacker. After the pairing, the server cannot change the pinned keys. `trust --key-file` does not use the server.
 
 The commands write the file through a temp file and refuse to write a bad file. Exit codes: 0 for success, 1 when the key is not trusted or not found or a pairing fails, 2 on Windows, with no known absolute home folder, with a bad host file or flag, or with no host file for a command that needs one. `init` and `set --enable` also exit with 2 when they run as root. The other commands work as root, because a sampler of root accepts stops. A new host file needs a sampler restart.
 

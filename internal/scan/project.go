@@ -249,7 +249,7 @@ func (m *Match) idleProject(k *Dir, full string, limit int64) bool {
 // folder, in projects that did not change for the given time. Git
 // ignores each one.
 func projectDirs(age time.Duration, names ...string) Matcher {
-	return func(m *Match) []Hit {
+	return Matcher{func(m *Match) []Hit {
 		if m.git == nil {
 			return nil
 		}
@@ -295,5 +295,5 @@ func projectDirs(age time.Duration, names ...string) Matcher {
 			return nil
 		}
 		return []Hit{h}
-	}
+	}, named(names...)}
 }

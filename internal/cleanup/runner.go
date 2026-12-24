@@ -141,7 +141,9 @@ func (x *order) report() schema.CleanupReport {
 // write adds one line of an order to cleanup.log.
 func (r *Runner) write(orderID string, e LogEntry) error {
 	e.TS = schema.FormatTS(r.cfg.Now())
-	e.OrderID = orderID
+	// The server chose these texts, and a refused order can be unsigned.
+	// Long ones would push the old lines out of the log.
+	e.OrderID, e.Reason = shortReason(orderID), shortReason(e.Reason)
 	err := r.log.Write(e)
 	if err != nil {
 		fmt.Fprintf(r.cfg.Stderr, "cleanup: write %s: %v\n", r.log.Path(), err)
@@ -366,6 +368,11 @@ func (r *Runner) allowed(pol Policy, it schema.CleanupItem) error {
 		if _, err := path.Match(it.Glob, ""); err != nil {
 			return fmt.Errorf("bad glob: %v", err)
 		}
+	}
+	// The id, the path, the action and the glob must agree, so a server
+	// cannot name a path of its choice.
+	if rule, ok := ruleOf(r.cfg.GOOS, it.ID); !ok || !rule.Owns(r.cfg.GOOS, r.cfg.UserHome, it) {
+		return fmt.Errorf("item %q is not a known cleanup of path %s", it.ID, it.Path)
 	}
 	if !spec.Deletes {
 		return nil

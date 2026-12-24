@@ -7,6 +7,7 @@ import (
 	"path/filepath"
 	"reflect"
 	"runtime"
+	"slices"
 	"strconv"
 	"strings"
 	"testing"
@@ -221,9 +222,9 @@ func TestNeverList(t *testing.T) {
 func TestRecsOutsideRoot(t *testing.T) {
 	tree := fakeTree("linux", "/home/dev", []fakeFile{{"x/y", 500 * mb, fresh}})
 	tree.Prune(DefaultMinBytes, DefaultMinFrac, DefaultMaxDepth)
-	rs := RuleSet{OS: "linux", Rules: []Rule{{ID: "apt", Group: Safe, Match: func(*Match) []Hit {
+	rs := RuleSet{OS: "linux", Rules: []Rule{{ID: "apt", Group: Safe, Match: Matcher{find: func(*Match) []Hit {
 		return []Hit{{Targets: []Target{{Path: "/var/cache/apt"}}, Bytes: 100 * mb}}
-	}}}}
+	}}}}}
 	if recs := rs.Apply(context.Background(), tree, "/home/dev", goldenNow, nil); len(recs) != 0 {
 		t.Errorf("recs = %+v, want none for a target outside the root", recs)
 	}
@@ -267,7 +268,7 @@ func TestStaleNodeModules(t *testing.T) {
 	}
 	tree := fakeTree("linux", "/home/dev", files)
 	tree.Prune(DefaultMinBytes, DefaultMinFrac, DefaultMaxDepth)
-	hits := staleNodeModules(90 * 24 * time.Hour)(&Match{t: tree, home: "/home/dev", now: goldenNow})
+	hits := staleNodeModules(90 * 24 * time.Hour).find(&Match{t: tree, home: "/home/dev", now: goldenNow})
 	if len(hits) != 1 || len(hits[0].Targets) != 1 || hits[0].Targets[0].Path != "/home/dev/p/old/node_modules" {
 		t.Errorf("hits = %+v, want only p/old/node_modules", hits)
 	}
@@ -456,9 +457,9 @@ func TestToolRuleSkipsNeverList(t *testing.T) {
 	// The root check stays: a tool folder outside the root gives no rec.
 	tree = fakeTree("darwin", "/Users/dev/Projects", []fakeFile{{"a/b", 2 * gb, fresh}})
 	tree.Prune(DefaultMinBytes, DefaultMinFrac, DefaultMaxDepth)
-	rs = RuleSet{OS: "darwin", Rules: []Rule{{ID: "t", Group: Safe, Tool: schema.ActionDockerPruneImages, Match: func(*Match) []Hit {
+	rs = RuleSet{OS: "darwin", Rules: []Rule{{ID: "t", Group: Safe, Tool: schema.ActionDockerPruneImages, Match: Matcher{find: func(*Match) []Hit {
 		return []Hit{{Targets: []Target{{Path: "/Users/dev/Library/x", Bytes: gb}}, Bytes: gb}}
-	}}}}
+	}}}}}
 	if recs := rs.Apply(context.Background(), tree, "/Users/dev", goldenNow, nil); len(recs) != 0 {
 		t.Errorf("recs = %+v, want none outside the root", recs)
 	}
@@ -466,7 +467,7 @@ func TestToolRuleSkipsNeverList(t *testing.T) {
 
 // TestGoldenRecItems checks the items of each golden rec: the action is
 // the first action of the rec, the path is absolute, and the bytes add
-// up to the rec bytes.
+// up to the rec bytes. The rule must own each item, or the host refuses it.
 func TestGoldenRecItems(t *testing.T) {
 	for _, g := range goldens {
 		tree := fakeTree(g.os, g.root, g.files, g.dirs...)
@@ -488,6 +489,11 @@ func TestGoldenRecItems(t *testing.T) {
 			for i, it := range rec.Items {
 				sum += it.Bytes
 				spec := schema.KnownActions[it.Action]
+				if !slices.ContainsFunc(RulesFor(g.os).Rules, func(r Rule) bool {
+					return strings.HasPrefix(rec.ID, r.ID) && r.Owns(g.os, g.home, it)
+				}) {
+					t.Errorf("%s/%s: no rule owns %+v", g.os, rec.ID, it)
+				}
 				if it.ID != rec.ID+"/"+strconv.Itoa(i+1) || it.Action != rec.Actions[0] {
 					t.Errorf("%s/%s: item %+v", g.os, rec.ID, it)
 				}

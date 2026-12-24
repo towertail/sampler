@@ -246,7 +246,7 @@ func TestRunnerStopDuringCleanup(t *testing.T) {
 	h := newHost(t)
 	tools := blockingTools{make(chan struct{}), make(chan struct{})}
 	h.r.cfg.Tools = tools
-	pl := h.sign(h.order(schema.CleanupItem{ID: "docker-images/1", Action: schema.ActionDockerPruneImages, Path: "/x"}))
+	pl := h.sign(h.order(h.dockerItem()))
 	done := make(chan schema.CleanupReport)
 	go func() { done <- h.run(pl) }()
 	<-tools.started

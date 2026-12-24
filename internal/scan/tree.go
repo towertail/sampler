@@ -138,6 +138,12 @@ func (t *Tree) join(dir, name string) string {
 	return strings.TrimSuffix(dir, t.sep) + t.sep + name
 }
 
+// split gives the parent and the last part of a path.
+func (t *Tree) split(path string) (dir, name string) {
+	i := strings.LastIndex(path, t.sep)
+	return path[:max(i, 0)], path[i+1:]
+}
+
 // rollup sets the totals of each folder from the bottom up.
 func (t *Tree) rollup() {
 	var walk func(d *Dir)

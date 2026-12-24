@@ -48,7 +48,27 @@ type Target struct {
 }
 
 // Matcher finds the hits of a rule in a tree.
-type Matcher func(m *Match) []Hit
+type Matcher struct {
+	find func(m *Match) []Hit
+	// owns reports whether a target of the rule can be at path. The tree
+	// has only the path form of the host OS.
+	owns func(t *Tree, home, path string) bool
+}
+
+// at owns only the given rule paths.
+func at(paths ...string) func(*Tree, string, string) bool {
+	return func(t *Tree, home, path string) bool {
+		return slices.ContainsFunc(paths, func(p string) bool { return t.same(t.expand(p, home), path) })
+	}
+}
+
+// named owns each path whose last part is one of names.
+func named(names ...string) func(*Tree, string, string) bool {
+	return func(t *Tree, _, path string) bool {
+		_, name := t.split(path)
+		return slices.Contains(names, name)
+	}
+}
 
 // Rule is one cleanup rule.
 type Rule struct {
@@ -186,7 +206,7 @@ func (r RuleSet) Apply(ctx context.Context, t *Tree, home string, now time.Time,
 	used := map[string]int{}
 	nodeN := 0
 	for _, rule := range r.Rules {
-		for _, h := range rule.Match(m) {
+		for _, h := range rule.Match.find(m) {
 			if h.Bytes < minRecBytes || len(h.Targets) == 0 {
 				continue
 			}
@@ -286,6 +306,15 @@ func (rule Rule) items(recID string, targets []Target) []schema.CleanupItem {
 	return out
 }
 
+// Owns reports whether a scan can give the item for this rule. home is
+// the home folder of the scan.
+func (rule Rule) Owns(goos, home string, it schema.CleanupItem) bool {
+	if rule.Elevated || !slices.Contains(rule.Actions, it.Action) || it.Glob != "" && !slices.Contains(rule.Globs, it.Glob) {
+		return false
+	}
+	return rule.Match.owns(newTree("", goos), home, it.Path)
+}
+
 // blocked reports whether a target is outside the scan root, or in or
 // above a path of the never list.
 func (r RuleSet) blocked(t *Tree, never []string, targets []Target) bool {
@@ -320,7 +349,7 @@ func (m *Match) GlobBytes(d *Dir, glob string) int64 { return d.globs[glob] }
 
 // wholeDir matches one folder and removes it.
 func wholeDir(p string) Matcher {
-	return func(m *Match) []Hit {
+	return Matcher{func(m *Match) []Hit {
 		d := m.Dir(p)
 		if d == nil || d.bytes == 0 {
 			return nil
@@ -328,26 +357,26 @@ func wholeDir(p string) Matcher {
 		full := m.Path(d)
 		tg := Target{Path: full, Action: schema.ActionDeleteTree, FP: m.t.fingerprint(d), Bytes: d.bytes}
 		return []Hit{{Targets: []Target{tg}, Nodes: []string{full}, Bytes: d.bytes}}
-	}
+	}, at(p)}
 }
 
 // toolHit matches the data folder of a tool, for its size only. The
 // rule sets the tool action.
 func toolHit(p string) Matcher {
-	return func(m *Match) []Hit {
+	return Matcher{func(m *Match) []Hit {
 		d := m.Dir(p)
 		if d == nil || d.bytes == 0 {
 			return nil
 		}
 		full := m.Path(d)
 		return []Hit{{Targets: []Target{{Path: full, Bytes: d.bytes}}, Nodes: []string{full}, Bytes: d.bytes}}
-	}
+	}, at(p)}
 }
 
 // eachDir matches each folder in paths that the scan found, and removes
 // them as one rec.
 func eachDir(paths ...string) Matcher {
-	return func(m *Match) []Hit {
+	return Matcher{func(m *Match) []Hit {
 		var h Hit
 		for _, p := range paths {
 			if d := m.Dir(p); d != nil && d.bytes > 0 {
@@ -358,13 +387,13 @@ func eachDir(paths ...string) Matcher {
 			return nil
 		}
 		return []Hit{h}
-	}
+	}, at(paths...)}
 }
 
 // suffixDirs matches the folders directly in parent whose names have
 // one of the suffixes.
 func suffixDirs(parent string, suffixes ...string) Matcher {
-	return func(m *Match) []Hit {
+	return Matcher{func(m *Match) []Hit {
 		d := m.Dir(parent)
 		if d == nil {
 			return nil
@@ -380,25 +409,28 @@ func suffixDirs(parent string, suffixes ...string) Matcher {
 			return nil
 		}
 		return []Hit{h}
-	}
+	}, func(t *Tree, home, path string) bool {
+		dir, name := t.split(path)
+		return at(parent)(t, home, dir) && slices.ContainsFunc(suffixes, func(s string) bool { return strings.HasSuffix(name, s) })
+	}}
 }
 
 // anyDir matches the first folder in paths that the scan found.
 func anyDir(paths ...string) Matcher {
-	return func(m *Match) []Hit {
+	return Matcher{func(m *Match) []Hit {
 		for _, p := range paths {
-			if h := wholeDir(p)(m); h != nil {
+			if h := wholeDir(p).find(m); h != nil {
 				return h
 			}
 		}
 		return nil
-	}
+	}, at(paths...)}
 }
 
 // dirContents matches a folder and removes what is in it, but not the
 // folder.
 func dirContents(p string) Matcher {
-	return func(m *Match) []Hit {
+	return Matcher{func(m *Match) []Hit {
 		d := m.Dir(p)
 		if d == nil || d.bytes == 0 {
 			return nil
@@ -406,12 +438,12 @@ func dirContents(p string) Matcher {
 		full := m.Path(d)
 		tg := Target{Path: full, Glob: "*", Action: schema.ActionDeleteContents, FP: m.t.fingerprint(d), Bytes: d.bytes}
 		return []Hit{{Targets: []Target{tg}, Nodes: []string{full}, Bytes: d.bytes}}
-	}
+	}, at(p)}
 }
 
 // dirGlobs matches the files of a folder that match the globs.
 func dirGlobs(p string, globs ...string) Matcher {
-	return func(m *Match) []Hit {
+	return Matcher{func(m *Match) []Hit {
 		d := m.Dir(p)
 		if d == nil {
 			return nil
@@ -428,13 +460,13 @@ func dirGlobs(p string, globs ...string) Matcher {
 			return nil
 		}
 		return []Hit{h}
-	}
+	}, at(p)}
 }
 
 // subtreeGlob matches the files that match glob in each folder below p.
 // It gives one hit with a target for each folder that has such files.
 func subtreeGlob(p, glob string) Matcher {
-	return func(m *Match) []Hit {
+	return Matcher{func(m *Match) []Hit {
 		d := m.Dir(p)
 		if d == nil {
 			return nil
@@ -458,7 +490,10 @@ func subtreeGlob(p, glob string) Matcher {
 		}
 		sort.Slice(h.Targets, func(i, j int) bool { return h.Targets[i].Path < h.Targets[j].Path })
 		return []Hit{h}
-	}
+	}, func(t *Tree, home, path string) bool {
+		_, in := t.rel(t.expand(p, home), path)
+		return in
+	}}
 }
 
 // datedName matches folder names that hold a date or a time stamp, as
@@ -472,7 +507,7 @@ const keepReleases = 2
 // more dated folders, as deploy tools make them. It removes all of them
 // but the newest two.
 func oldReleases(minDated int) Matcher {
-	return func(m *Match) []Hit {
+	return Matcher{func(m *Match) []Hit {
 		var hits []Hit
 		var walk func(d *Dir)
 		walk = func(d *Dir) {
@@ -505,7 +540,11 @@ func oldReleases(minDated int) Matcher {
 		}
 		walk(m.t.Root)
 		return hits
-	}
+	}, func(t *Tree, _, path string) bool {
+		dir, name := t.split(path)
+		_, parent := t.split(dir)
+		return parent == "releases" && datedName.MatchString(name)
+	}}
 }
 
 // packageDir reports whether a folder holds packages of a tool or an
@@ -521,7 +560,7 @@ func packageDir(name string) bool {
 // staleNodeModules matches node_modules folders of projects that did
 // not change for the given time.
 func staleNodeModules(age time.Duration) Matcher {
-	return func(m *Match) []Hit {
+	return Matcher{func(m *Match) []Hit {
 		limit := m.now.Add(-age).Unix()
 		var h Hit
 		var walk func(d *Dir)
@@ -549,7 +588,7 @@ func staleNodeModules(age time.Duration) Matcher {
 			h.Label = "node_modules in 1 old project"
 		}
 		return []Hit{h}
-	}
+	}, named("node_modules")}
 }
 
 // newestOutside returns the newest change time below d, not below skip.

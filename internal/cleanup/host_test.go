@@ -137,6 +137,15 @@ func (h *host) item(id, action, p string) schema.CleanupItem {
 	return schema.CleanupItem{ID: id, Action: action, Path: p, Bytes: 4096, FP: fpOf(h.t, p)}
 }
 
+// dockerItem is a tool item. Only the macOS rule gives one.
+func (h *host) dockerItem() schema.CleanupItem {
+	h.r.cfg.GOOS = "darwin"
+	return schema.CleanupItem{
+		ID: "docker-images/1", Action: schema.ActionDockerPruneImages,
+		Path: filepath.Join(h.home, "Library/Containers/com.docker.docker/Data/vms/0/data"),
+	}
+}
+
 func (h *host) order(items ...schema.CleanupItem) schema.CleanupOrder {
 	n := make([]byte, 16)
 	_, _ = rand.Read(n)
