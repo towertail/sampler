@@ -125,7 +125,7 @@ func newCLI(stdout, stderr io.Writer) *cli.Command {
 					&cli.DurationFlag{Name: "flush", Value: 5 * time.Second, Usage: "max flush period"},
 					&cli.IntFlag{Name: "batch", Value: 10, Usage: "max samples per batch"},
 					&cli.IntFlag{Name: "buffer", Value: 1000, Usage: "ring buffer size"},
-					&cli.BoolFlag{Name: "allow-control", Usage: "allow server-issued control messages (kill_process, with children)"},
+					allowControlFlag(),
 					&cli.BoolFlag{Name: "allow-disk-scan", Usage: "allow server-issued disk scans (disk_scan)"},
 					&cli.DurationFlag{Name: "heartbeat", Value: 15 * time.Second, Usage: "control long-poll cadence"},
 					&cli.BoolFlag{Name: "insecure", Usage: "accept self-signed TLS certs"},
@@ -144,7 +144,6 @@ func newCLI(stdout, stderr io.Writer) *cli.Command {
 						FlushInterval: c.Duration("flush"),
 						BatchSize:     c.Int("batch"),
 						Buffer:        c.Int("buffer"),
-						AllowControl:  c.Bool("allow-control"),
 						AllowDiskScan: c.Bool("allow-disk-scan"),
 						ScanIndexDir:  daemon.NewHome("").ScanIndexDir(),
 						Heartbeat:     c.Duration("heartbeat"),
@@ -161,7 +160,7 @@ func newCLI(stdout, stderr io.Writer) *cli.Command {
 					if ag != nil {
 						pcfg.AgentDetail = ag.detailFn(sw)
 					}
-					pcfg.Cleanup, pcfg.CleanupPolicy = cleanupPush(daemon.NewHome(""), stderr)
+					pcfg.Cleanup, pcfg.CleanupPolicy, pcfg.Stop = cleanupPush(daemon.NewHome(""), stderr)
 					smp := newSampler(opts, ag, true)
 					defer smp.close()
 					return runPush(ctx, pcfg, sw.sampleFn(smp), daemon.Home{}, nil, stderr)

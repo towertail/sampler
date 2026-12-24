@@ -62,7 +62,7 @@ func TestConfigRoundTrip(t *testing.T) {
 	if _, err := h.LoadConfig(); !errors.Is(err, os.ErrNotExist) {
 		t.Fatalf("empty home: %v", err)
 	}
-	want := StartConfig{Endpoint: "https://x", Interval: 30 * time.Second, AllowControl: true, Insecure: true, Boot: "cron", NoProcCwd: true, NoAgents: true, NoDocker: true, NoNFSLog: true}
+	want := StartConfig{Endpoint: "https://x", Interval: 30 * time.Second, AllowDiskScan: true, Insecure: true, Boot: "cron", NoProcCwd: true, NoAgents: true, NoDocker: true, NoNFSLog: true}
 	if err := h.SaveConfig(want); err != nil {
 		t.Fatal(err)
 	}

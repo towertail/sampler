@@ -113,7 +113,6 @@ func (h Home) SavePanicsCache(write func(io.Writer) error) error {
 type StartConfig struct {
 	Endpoint      string        `json:"endpoint"`
 	Interval      time.Duration `json:"interval"`
-	AllowControl  bool          `json:"allow_control"`
 	AllowDiskScan bool          `json:"allow_disk_scan"`
 	Insecure      bool          `json:"insecure"`
 	// Boot is the reboot entry that is set: linger, launchagent, cron, none.

@@ -8,4 +8,4 @@ func fileID(fs.FileInfo) (dev, ino uint64, ok bool) { return 0, 0, false }
 
 func allocBytes(fi fs.FileInfo) int64 { return fi.Size() }
 
-func fileOwner(fs.FileInfo) (int, bool) { return 0, false }
+var fileOwner = func(fs.FileInfo) (int, bool) { return 0, false }

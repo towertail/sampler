@@ -364,6 +364,7 @@ func runCleanupStatus(_ context.Context, c *cli.Command, stdout io.Writer) error
 		fmt.Fprintf(stdout, "Error: %v\n", err)
 		return &exitError{code: 2, msg: "bad cleanup.yaml"}
 	}
+	fmt.Fprintf(stdout, "Stops from the web: %v\n", pol.StopEnabled)
 	fmt.Fprintf(stdout, "Enabled: %v\nNode: %s\nMin approvers: %d\nMax bytes per order: %d\n", pol.Enabled, cleanup.SafeText(pol.NodeID), pol.MinApprovers, pol.MaxBytesPerOrder)
 	fmt.Fprintf(stdout, "Allow:\n")
 	for _, a := range pol.Allow {
@@ -387,20 +388,20 @@ func runCleanupStatus(_ context.Context, c *cli.Command, stdout io.Writer) error
 	return nil
 }
 
-// cleanupPush gives the push hooks. Cleanup is on only when cleanup.yaml
-// is there at start.
-func cleanupPush(h daemon.Home, log io.Writer) (push.CleanupFn, push.PolicyFn) {
+// cleanupPush gives the push hooks of one Runner, so cleanup and stops
+// share the state. They are on only when cleanup.yaml is there at start.
+func cleanupPush(h daemon.Home, log io.Writer) (push.CleanupFn, push.PolicyFn, push.StopFn) {
 	if cleanupGOOS != "darwin" && cleanupGOOS != "linux" {
-		return nil, nil
+		return nil, nil, nil
 	}
 	if _, err := os.Lstat(h.CleanupPath()); err != nil {
-		return nil, nil
+		return nil, nil, nil
 	}
 	r, err := cleanup.NewRunner(cleanup.Config{Home: h, MachineID: machineID(), Stderr: log})
 	if err != nil {
 		fmt.Fprintf(log, "cleanup: off: %v\n", err)
-		return nil, nil
+		return nil, nil, nil
 	}
 	fmt.Fprintf(log, "cleanup: on, host file %s\n", h.CleanupPath())
-	return r.Run, r.PolicyReport
+	return r.Run, r.PolicyReport, r.Stop
 }

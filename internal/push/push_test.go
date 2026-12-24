@@ -11,7 +11,6 @@ import (
 	"io"
 	"net/http"
 	"net/http/httptest"
-	"os"
 	"os/exec"
 	"runtime"
 	"strings"
@@ -19,7 +18,6 @@ import (
 	"testing"
 	"time"
 
-	"github.com/towertail/sampler/internal/proctree"
 	"github.com/towertail/sampler/pkg/schema"
 )
 
@@ -355,7 +353,7 @@ func TestFlushUserAgent(t *testing.T) {
 	}
 }
 
-func TestAllowHeader(t *testing.T) {
+func TestAllowsHeaderHasNoControl(t *testing.T) {
 	cleanup := func(context.Context, schema.DiskCleanupPayload) schema.CleanupReport { return schema.CleanupReport{} }
 	tests := []struct {
 		name string
@@ -363,10 +361,10 @@ func TestAllowHeader(t *testing.T) {
 		want string
 	}{
 		{"none", Config{}, ""},
-		{"control", Config{AllowControl: true}, "control"},
+		{"stops", Config{Stop: refuseStop}, ""},
 		{"disk scan", Config{AllowDiskScan: true}, "disk_scan"},
 		{"cleanup", Config{Cleanup: cleanup}, "cleanup"},
-		{"all", Config{AllowControl: true, AllowDiskScan: true, Cleanup: cleanup}, "control,disk_scan,cleanup"},
+		{"all", Config{AllowDiskScan: true, Cleanup: cleanup, Stop: refuseStop}, "disk_scan,cleanup"},
 	}
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
@@ -430,38 +428,77 @@ func TestRingOverflowDropsOldest(t *testing.T) {
 	}
 }
 
-// pollKillPayload sends one kill_process control message and waits for
-// the stop to end. It returns stderr.
-func pollKillPayload(t *testing.T, payload string, allow bool, st stopper) string {
-	t.Helper()
-	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		fmt.Fprintf(w, `{"id":"1","kind":"kill_process","payload":%s}`, payload)
-	}))
-	defer srv.Close()
-	stderr := &syncWriter{}
-	p := newPusher(Config{Endpoint: srv.URL, Token: "tok", Buffer: 1, AllowControl: allow}, stderr)
-	if st != nil {
-		p.stopper = st
+// stopServer gives one control message and takes the stop reports.
+type stopServer struct {
+	mu      sync.Mutex
+	msg     string
+	paths   []string
+	reports []schema.StopReport
+}
+
+func (s *stopServer) ServeHTTP(w http.ResponseWriter, r *http.Request) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	if r.URL.Path == "/v1/control/next" {
+		fmt.Fprint(w, s.msg)
+		return
 	}
+	var rep schema.StopReport
+	gz, err := gzip.NewReader(r.Body)
+	if err == nil {
+		err = json.NewDecoder(gz).Decode(&rep)
+	}
+	if err != nil || r.Method != http.MethodPut {
+		w.WriteHeader(http.StatusBadRequest)
+		return
+	}
+	s.paths = append(s.paths, r.URL.Path)
+	s.reports = append(s.reports, rep)
+	w.WriteHeader(http.StatusNoContent)
+}
+
+func newStopPusher(t *testing.T, msg string, hook StopFn) (*stopServer, *pusher, *syncWriter) {
+	t.Helper()
+	s := &stopServer{msg: msg}
+	srv := httptest.NewServer(s)
+	t.Cleanup(srv.Close)
+	stderr := &syncWriter{}
+	return s, newPusher(Config{Endpoint: srv.URL, Token: "tok", Buffer: 1, Stop: hook}, stderr), stderr
+}
+
+const signedStopMsg = `{"id":"1","kind":"signed_stop","payload":{"order":{"v":1,"id":"o1","pid":42},"approval":{"signature":"sig"}}}`
+
+func TestSignedStopRunsHook(t *testing.T) {
+	release := make(chan struct{})
+	var got schema.SignedStopPayload
+	s, p, _ := newStopPusher(t, signedStopMsg, func(_ context.Context, pl schema.SignedStopPayload) schema.StopReport {
+		got = pl
+		<-release
+		return schema.StopReport{OrderID: pl.Order.ID, State: schema.StopDone}
+	})
+	// The poll must not wait for the stop.
+	p.pollControl(context.Background())
+	close(release)
+	p.stops.Wait()
+	if got.Order.PID != 42 || got.Approval.Signature != "sig" {
+		t.Errorf("payload = %+v", got)
+	}
+	if len(s.reports) != 1 || s.paths[0] != "/v1/stop-orders/o1/report" || s.reports[0].State != schema.StopDone {
+		t.Errorf("paths = %v, reports = %+v", s.paths, s.reports)
+	}
+}
+
+func TestSignedStopWithoutHook(t *testing.T) {
+	s, p, _ := newStopPusher(t, signedStopMsg, nil)
 	p.pollControl(context.Background())
 	p.stops.Wait()
-	return stderr.String()
-}
-
-func pollKill(t *testing.T, pid int) string {
-	t.Helper()
-	return pollKillPayload(t, fmt.Sprintf(`{"pid":%d}`, pid), true, nil)
-}
-
-func TestControlKillProcessRefuses(t *testing.T) {
-	for _, pid := range []int{-1, 0, 1, os.Getpid()} {
-		if out := pollKill(t, pid); !strings.Contains(out, "refuse") {
-			t.Errorf("pid %d not refused, stderr = %q", pid, out)
-		}
+	if len(s.reports) != 1 || s.reports[0].State != schema.StopRefused || s.reports[0].Code != schema.StopOff || s.reports[0].OrderID != "o1" {
+		t.Errorf("reports = %+v", s.reports)
 	}
 }
 
-func TestControlKillProcessKillsChild(t *testing.T) {
+// An unsigned kill_process of an old server stops nothing.
+func TestPollIgnoresKillProcess(t *testing.T) {
 	if runtime.GOOS == "windows" {
 		t.Skip("no sleep binary")
 	}
@@ -469,138 +506,25 @@ func TestControlKillProcessKillsChild(t *testing.T) {
 	if err := cmd.Start(); err != nil {
 		t.Fatal(err)
 	}
-	done := make(chan error, 1)
-	go func() { done <- cmd.Wait() }()
-	out := pollKill(t, cmd.Process.Pid)
-	if want := fmt.Sprintf("killed [%d]", cmd.Process.Pid); !strings.Contains(out, want) {
-		t.Fatalf("stderr = %q, want %q", out, want)
-	}
-	select {
-	case <-done:
-	case <-time.After(5 * time.Second):
-		_ = cmd.Process.Kill()
-		t.Fatal("child still runs")
-	}
-}
-
-// fakeStopper records the requests.
-type fakeStopper struct {
-	mu   sync.Mutex
-	reqs []proctree.StopRequest
-	err  error
-}
-
-func (f *fakeStopper) Stop(_ context.Context, r proctree.StopRequest) (proctree.StopResult, error) {
-	f.mu.Lock()
-	defer f.mu.Unlock()
-	f.reqs = append(f.reqs, r)
-	return proctree.StopResult{}, f.err
-}
-
-func TestControlKillOffWithoutAllowControl(t *testing.T) {
-	f := &fakeStopper{}
-	out := pollKillPayload(t, `{"pid":42,"tree":true}`, false, f)
-	if !strings.Contains(out, "--allow-control is off") || len(f.reqs) != 0 {
-		t.Errorf("stderr = %q, requests = %v", out, f.reqs)
-	}
-}
-
-func TestControlKillPayloadToRequest(t *testing.T) {
-	ts := "2026-01-02T03:04:05.678Z"
-	ms, err := proctree.ParseStart(ts)
-	if err != nil {
-		t.Fatal(err)
-	}
-	tests := []struct {
-		name, payload string
-		want          proctree.StopRequest
-	}{
-		{"old", `{"pid":42}`, proctree.StopRequest{PID: 42}},
-		{"full", `{"pid":42,"start_ts":"` + ts + `","tree":true,"grace_s":2}`, proctree.StopRequest{PID: 42, StartMS: ms, Tree: true, Grace: 2 * time.Second}},
-		{"default grace", `{"pid":42,"start_ts":"` + ts + `"}`, proctree.StopRequest{PID: 42, StartMS: ms, Grace: defaultGrace}},
-		{"tree default grace", `{"pid":42,"tree":true}`, proctree.StopRequest{PID: 42, Tree: true, Grace: defaultGrace}},
-	}
-	for _, tt := range tests {
-		t.Run(tt.name, func(t *testing.T) {
-			f := &fakeStopper{}
-			pollKillPayload(t, tt.payload, true, f)
-			if len(f.reqs) != 1 || f.reqs[0] != tt.want {
-				t.Errorf("requests = %+v, want %+v", f.reqs, tt.want)
-			}
-		})
-	}
-	f := &fakeStopper{}
-	if out := pollKillPayload(t, `{"pid":42,"start_ts":"nope"}`, true, f); !strings.Contains(out, "bad start_ts") || len(f.reqs) != 0 {
-		t.Errorf("stderr = %q, requests = %v", out, f.reqs)
-	}
-}
-
-func TestControlKillTree(t *testing.T) {
-	if runtime.GOOS == "windows" {
-		t.Skip("no bash")
-	}
-	cmd := exec.Command("bash", "-c", "sleep 60 & sleep 60 & wait")
-	if err := cmd.Start(); err != nil {
-		t.Skipf("cannot start bash: %v", err)
-	}
 	done := make(chan struct{})
 	go func() { _ = cmd.Wait(); close(done) }()
-	pid := int32(cmd.Process.Pid)
-	t.Cleanup(func() {
-		// End the children first, so that no sleep stays behind.
-		if tbl, err := proctree.Read(); err == nil {
-			for _, e := range tbl.Subtree(pid) {
-				if proc, err := os.FindProcess(int(e.PID)); err == nil {
-					_ = proc.Kill()
-				}
-			}
-		}
+	t.Cleanup(func() { _ = cmd.Process.Kill(); <-done })
+	msg := fmt.Sprintf(`{"id":"1","kind":"kill_process","payload":{"pid":%d}}`, cmd.Process.Pid)
+	called := false
+	s, p, stderr := newStopPusher(t, msg, func(context.Context, schema.SignedStopPayload) schema.StopReport {
+		called = true
+		return schema.StopReport{}
 	})
-
-	var root proctree.Entry
-	waitFor(t, "the children", func() bool {
-		tbl, err := proctree.Read()
-		if err != nil {
-			t.Fatal(err)
-		}
-		e, ok := tbl.Get(pid)
-		root = e
-		return ok && len(tbl.Subtree(pid)) == 3
-	})
-	starts := map[int32]int64{}
-	tbl, _ := proctree.Read()
-	for _, e := range tbl.Subtree(pid) {
-		starts[e.PID] = e.StartMS
-	}
-
-	payload := fmt.Sprintf(`{"pid":%d,"start_ts":%q,"tree":true,"grace_s":1}`, pid, proctree.FormatStart(root.StartMS))
-	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		fmt.Fprintf(w, `{"id":"1","kind":"kill_process","payload":%s}`, payload)
-	}))
-	defer srv.Close()
-	stderr := &syncWriter{}
-	p := newPusher(Config{Endpoint: srv.URL, Token: "tok", Buffer: 1, AllowControl: true}, stderr)
-
-	start := time.Now()
 	p.pollControl(context.Background())
-	if d := time.Since(start); d > 500*time.Millisecond {
-		t.Errorf("the poll took %s, it must not wait for the grace", d)
-	}
 	p.stops.Wait()
 	select {
 	case <-done:
-	case <-time.After(5 * time.Second):
-		t.Fatalf("the tree still runs; stderr = %q", stderr.String())
+		t.Fatal("the process stopped")
+	case <-time.After(200 * time.Millisecond):
 	}
-	waitFor(t, "the children end", func() bool {
-		after, _ := proctree.Read()
-		for k, ms := range starts {
-			if e, ok := after.Get(k); ok && e.StartMS == ms {
-				return false
-			}
-		}
-		return true
-	})
+	if called || len(s.reports) != 0 || !strings.Contains(stderr.String(), `ignore a message of kind "kill_process"`) {
+		t.Errorf("called = %v, reports = %v, stderr = %q", called, s.reports, stderr)
+	}
 }
 
 func newBacklogPusher(t *testing.T, replies ...reply) (*pusher, *ingestServer) {

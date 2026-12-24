@@ -17,6 +17,7 @@ import (
 	"time"
 
 	"github.com/towertail/sampler/internal/daemon"
+	"github.com/towertail/sampler/internal/proctree"
 	"github.com/towertail/sampler/internal/scan"
 	"github.com/towertail/sampler/pkg/cleanup"
 	"github.com/towertail/sampler/pkg/schema"
@@ -46,15 +47,21 @@ type Config struct {
 	// Git checks project folders.
 	Git    scan.GitCheck
 	Stderr io.Writer
+	// Stopper stops the process of a signed stop.
+	Stopper Stopper
 }
 
-// Runner checks and runs signed cleanup orders, one at a time.
+// Runner checks and runs signed cleanup orders and signed stops, one of
+// each kind at a time. Both use one state.
 type Runner struct {
 	cfg   Config
 	never NeverList
 	log   *Log
 	state *State
 	busy  sync.Mutex
+	// stopping makes two stops run one after the other. A stop can run
+	// during a cleanup.
+	stopping sync.Mutex
 	// afterCheck runs between the fingerprint check and the open of an
 	// item. Tests use it to change the tree.
 	afterCheck func()
@@ -82,6 +89,9 @@ func NewRunner(cfg Config) (*Runner, error) {
 	}
 	if cfg.Stderr == nil {
 		cfg.Stderr = io.Discard
+	}
+	if cfg.Stopper == nil {
+		cfg.Stopper = proctree.NewStopper()
 	}
 	r := &Runner{cfg: cfg}
 	if cfg.Never != nil {
@@ -128,12 +138,13 @@ func (x *order) report() schema.CleanupReport {
 	}
 }
 
-func (x *order) write(e LogEntry) error {
-	e.TS = schema.FormatTS(x.r.cfg.Now())
-	e.OrderID = x.o.ID
-	err := x.r.log.Write(e)
+// write adds one line of an order to cleanup.log.
+func (r *Runner) write(orderID string, e LogEntry) error {
+	e.TS = schema.FormatTS(r.cfg.Now())
+	e.OrderID = orderID
+	err := r.log.Write(e)
 	if err != nil {
-		fmt.Fprintf(x.r.cfg.Stderr, "cleanup: write %s: %v\n", x.r.log.Path(), err)
+		fmt.Fprintf(r.cfg.Stderr, "cleanup: write %s: %v\n", r.log.Path(), err)
 	}
 	return err
 }
@@ -143,7 +154,7 @@ func (x *order) refuse(code, reason string) schema.CleanupReport {
 	rep := x.report()
 	rep.State, rep.Code, rep.Reason = schema.CleanupRefused, code, reason
 	rep.DurationMs = x.r.cfg.Now().Sub(x.start).Milliseconds()
-	_ = x.write(LogEntry{Event: EventRefused, Code: code, Reason: reason, Approvers: x.approvers})
+	_ = x.r.write(x.o.ID, LogEntry{Event: EventRefused, Code: code, Reason: reason, Approvers: x.approvers})
 	fmt.Fprintf(x.r.cfg.Stderr, "cleanup: order %s refused: %s: %s\n", x.o.ID, code, reason)
 	return rep
 }
@@ -189,22 +200,8 @@ func (r *Runner) Run(ctx context.Context, p schema.DiskCleanupPayload) schema.Cl
 		x.approvers = append(x.approvers, k.Fingerprint)
 	}
 
-	if pol.NodeID == "" || x.o.NodeID != pol.NodeID {
-		return x.refuse(schema.WrongHost, "the order is for another node")
-	}
-	if r.cfg.MachineID == "" || x.o.MachineID != r.cfg.MachineID {
-		return x.refuse(schema.WrongHost, "the order is for another machine")
-	}
-
-	now := r.cfg.Now()
-	issued, expires := time.Unix(x.o.IssuedTS, 0), time.Unix(x.o.ExpiresTS, 0)
-	switch {
-	case !expires.After(issued) || expires.Sub(issued) > cleanup.MaxOrderTTL:
-		return x.refuse(schema.Expired, "the order is valid for more than 15 minutes")
-	case issued.After(now.Add(cleanup.ClockSkew)):
-		return x.refuse(schema.Expired, "the order is from the future: check the clock")
-	case !now.Before(expires):
-		return x.refuse(schema.Expired, "the order expired")
+	if code, reason := r.envelope(pol, envelope{x.o.NodeID, x.o.MachineID, x.o.IssuedTS, x.o.ExpiresTS, cleanup.MaxOrderTTL}); code != "" {
+		return x.refuse(code, reason)
 	}
 
 	if x.o.V != schema.CleanupOrderVersion {
@@ -213,28 +210,17 @@ func (r *Runner) Run(ctx context.Context, p schema.DiskCleanupPayload) schema.Cl
 	if x.o.ID == "" {
 		return x.refuse(schema.NotAllowed, "the order has no id")
 	}
-	if n, err := base64.RawURLEncoding.Strict().DecodeString(x.o.Nonce); err != nil || len(n) != nonceBytes {
+	if !validNonce(x.o.Nonce) {
 		return x.refuse(schema.Replay, "the nonce is not 16 bytes of base64url")
 	}
-	// Counters are kept by key fingerprint, not by the text of the id.
-	counters := map[string]uint32{}
-	for _, a := range p.Approvals {
-		n, err := cleanup.SignCount(a)
-		if err != nil {
-			return x.refuse(schema.BadSignature, err.Error())
-		}
-		cred, err := base64.RawURLEncoding.Strict().DecodeString(a.CredentialID)
-		if err != nil {
-			return x.refuse(schema.BadSignature, "bad credential id")
-		}
-		i := slices.IndexFunc(pol.Keys, func(k cleanup.Key) bool { return bytes.Equal(k.CredentialID, cred) })
-		if i < 0 {
-			return x.refuse(schema.UnknownKey, cleanup.ErrUnknownKey.Error())
-		}
-		fp := pol.Keys[i].Fingerprint
-		counters[fp] = max(counters[fp], n)
+	counters, err := signCounters(pol.Keys, p.Approvals)
+	switch {
+	case errors.Is(err, cleanup.ErrUnknownKey):
+		return x.refuse(schema.UnknownKey, err.Error())
+	case err != nil:
+		return x.refuse(schema.BadSignature, err.Error())
 	}
-	switch err := r.state.Use(x.o.ID, x.o.Nonce, x.o.ExpiresTS, now, counters); {
+	switch err := r.state.Use(x.o.ID, x.o.Nonce, x.o.ExpiresTS, r.cfg.Now(), counters); {
 	case errors.Is(err, ErrReplay):
 		return x.refuse(schema.Replay, err.Error())
 	case errors.Is(err, ErrCounter):
@@ -260,7 +246,7 @@ func (r *Runner) Run(ctx context.Context, p schema.DiskCleanupPayload) schema.Cl
 		sum += it.Bytes
 	}
 
-	if err := x.write(LogEntry{Event: EventAccepted, Approvers: x.approvers}); err != nil {
+	if err := r.write(x.o.ID, LogEntry{Event: EventAccepted, Approvers: x.approvers}); err != nil {
 		return x.refuse(schema.BadPolicy, "cannot write cleanup.log: "+err.Error())
 	}
 	rep := x.report()
@@ -280,11 +266,69 @@ func (r *Runner) Run(ctx context.Context, p schema.DiskCleanupPayload) schema.Cl
 		}
 		rep.Items = append(rep.Items, res)
 		rep.FreedBytes += res.FreedBytes
-		_ = x.write(LogEntry{Event: EventItem, ItemID: it.ID, Action: it.Action, Path: it.Path, State: res.State, Reason: res.Reason, Bytes: res.FreedBytes})
+		_ = r.write(x.o.ID, LogEntry{Event: EventItem, ItemID: it.ID, Action: it.Action, Path: it.Path, State: res.State, Reason: res.Reason, Bytes: res.FreedBytes})
 	}
 	rep.DurationMs = r.cfg.Now().Sub(x.start).Milliseconds()
-	_ = x.write(LogEntry{Event: EventDone, Bytes: rep.FreedBytes, Approvers: x.approvers})
+	_ = r.write(x.o.ID, LogEntry{Event: EventDone, Bytes: rep.FreedBytes, Approvers: x.approvers})
 	return rep
+}
+
+// envelope holds the values that each kind of signed order has.
+type envelope struct {
+	nodeID, machineID string
+	// issued and expires are Unix seconds.
+	issued, expires int64
+	maxTTL          time.Duration
+}
+
+// envelope checks that a signed order is for this host and that its time
+// is good. An empty code means that it is.
+func (r *Runner) envelope(pol Policy, e envelope) (code, reason string) {
+	if pol.NodeID == "" || e.nodeID != pol.NodeID {
+		return schema.WrongHost, "the order is for another node"
+	}
+	if r.cfg.MachineID == "" || e.machineID != r.cfg.MachineID {
+		return schema.WrongHost, "the order is for another machine"
+	}
+	now := r.cfg.Now()
+	issued, expires := time.Unix(e.issued, 0), time.Unix(e.expires, 0)
+	switch {
+	case !expires.After(issued) || expires.Sub(issued) > e.maxTTL:
+		return schema.Expired, fmt.Sprintf("the order is valid for more than %d minutes", int(e.maxTTL.Minutes()))
+	case issued.After(now.Add(cleanup.ClockSkew)):
+		return schema.Expired, "the order is from the future: check the clock"
+	case !now.Before(expires):
+		return schema.Expired, "the order expired"
+	}
+	return "", ""
+}
+
+func validNonce(nonce string) bool {
+	n, err := base64.RawURLEncoding.Strict().DecodeString(nonce)
+	return err == nil && len(n) == nonceBytes
+}
+
+// signCounters gives the signature counter of each key that signed.
+// Counters are kept by key fingerprint, not by the text of the id.
+func signCounters(keys []cleanup.Key, approvals []schema.CleanupApproval) (map[string]uint32, error) {
+	counters := map[string]uint32{}
+	for _, a := range approvals {
+		n, err := cleanup.SignCount(a)
+		if err != nil {
+			return nil, err
+		}
+		cred, err := base64.RawURLEncoding.Strict().DecodeString(a.CredentialID)
+		if err != nil {
+			return nil, errors.New("bad credential id")
+		}
+		i := slices.IndexFunc(keys, func(k cleanup.Key) bool { return bytes.Equal(k.CredentialID, cred) })
+		if i < 0 {
+			return nil, cleanup.ErrUnknownKey
+		}
+		fp := keys[i].Fingerprint
+		counters[fp] = max(counters[fp], n)
+	}
+	return counters, nil
 }
 
 // allowed checks one item against the known actions, the host file and

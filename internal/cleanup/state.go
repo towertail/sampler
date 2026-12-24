@@ -5,8 +5,10 @@ import (
 	"errors"
 	"fmt"
 	"io/fs"
+	"maps"
 	"os"
 	"path/filepath"
+	"slices"
 	"sync"
 	"time"
 )
@@ -16,14 +18,21 @@ var (
 	ErrReplay = errors.New("the order or its nonce was used before")
 	// ErrCounter means that the signature counter of a key did not go up.
 	ErrCounter = errors.New("the signature counter did not go up: the key can be a copy")
+	// ErrStopLimit means that the host accepted too many stops.
+	ErrStopLimit = errors.New("this host accepts 5 stops in one hour")
 )
+
+// MaxStopsPerHour is the number of signed stops that a host accepts in
+// one hour, for all keys together.
+const MaxStopsPerHour = 5
 
 // keepUsed is how long a used nonce stays after its expiry. It covers a
 // clock that goes back.
 const keepUsed = 24 * time.Hour
 
-// State holds the used order ids and nonces and the last signature
-// counter of each key. It is cleanup.state.json, mode 0600.
+// State holds the used order ids and nonces, the last signature counter
+// of each key and the times of the last stops. It is cleanup.state.json,
+// mode 0600.
 type State struct {
 	mu   sync.Mutex
 	path string
@@ -32,6 +41,8 @@ type State struct {
 	Orders map[string]int64 `json:"orders"`
 	// Counters maps a key fingerprint to its last signature counter.
 	Counters map[string]uint32 `json:"counters"`
+	// Stops are the times of the accepted stops in Unix seconds.
+	Stops []int64 `json:"stops"`
 }
 
 // LoadState reads the state file. No file gives an empty state. A bad
@@ -65,6 +76,16 @@ func LoadState(path string) (*State, error) {
 // counter that is not 0 and not more than the last one (ErrCounter).
 // Nothing changes on an error.
 func (s *State) Use(orderID, nonce string, expires int64, now time.Time, counters map[string]uint32) error {
+	return s.use(orderID, nonce, expires, now, counters, false)
+}
+
+// UseStop is Use for a stop. It also counts the stop, and refuses it
+// (ErrStopLimit) after MaxStopsPerHour in the last hour.
+func (s *State) UseStop(orderID, nonce string, expires int64, now time.Time, counters map[string]uint32) error {
+	return s.use(orderID, nonce, expires, now, counters, true)
+}
+
+func (s *State) use(orderID, nonce string, expires int64, now time.Time, counters map[string]uint32, stop bool) error {
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	cut := now.Add(-keepUsed).Unix()
@@ -89,15 +110,27 @@ func (s *State) Use(orderID, nonce string, expires int64, now time.Time, counter
 			return ErrCounter
 		}
 	}
+	stops := s.Stops
+	if stop {
+		// A time in the future stays, so a clock that goes back does not
+		// reset the limit.
+		hourAgo := now.Add(-time.Hour).Unix()
+		stops = slices.DeleteFunc(slices.Clone(stops), func(t int64) bool { return t <= hourAgo })
+		if len(stops) >= MaxStopsPerHour {
+			return ErrStopLimit
+		}
+		stops = append(stops, now.Unix())
+	}
+	oldCounters, oldStops := maps.Clone(s.Counters), s.Stops
 	s.Orders[orderID] = expires
 	s.Nonces[nonce] = expires
-	for fp, n := range counters {
-		s.Counters[fp] = n
-	}
+	maps.Copy(s.Counters, counters)
+	s.Stops = stops
 	if err := s.save(); err != nil {
 		// The order does not run, so its nonce stays free.
 		delete(s.Orders, orderID)
 		delete(s.Nonces, nonce)
+		s.Counters, s.Stops = oldCounters, oldStops
 		return err
 	}
 	return nil

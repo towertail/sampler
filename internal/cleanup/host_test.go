@@ -50,6 +50,7 @@ type host struct {
 	goos  string
 	now   time.Time
 	tools *fakeTools
+	stops *fakeStopper
 	never NeverList
 	r     *Runner
 }
@@ -79,20 +80,20 @@ func newHost(t *testing.T) *host {
 	h := &host{
 		t: t, home: home, th: daemon.Home{Dir: filepath.Join(home, ".towertail")}, allow: filepath.Join(home, "caches"),
 		auth: cleanuptest.New(testRP, testOrigin), euid: os.Geteuid(), goos: runtime.GOOS,
-		now: time.Unix(1790000000, 0), tools: &fakeTools{},
+		now: time.Unix(1790000000, 0), tools: &fakeTools{}, stops: &fakeStopper{},
 	}
 	h.never = NeverList{exact: []string{"/", home}, tree: []string{filepath.Join(home, ".ssh"), filepath.Join(home, ".towertail")}}
 	must(t, os.MkdirAll(h.th.Dir, 0o700))
 	must(t, os.MkdirAll(h.allow, 0o700))
 	h.file = File{
-		Enabled: true, NodeID: testNode, Approvers: []FileApprover{approverOf(h.auth, "test key")},
+		Enabled: true, StopEnabled: true, NodeID: testNode, Approvers: []FileApprover{approverOf(h.auth, "test key")},
 		MinApprovers: 1, Allow: []string{"~/caches"}, Actions: allActions(), MaxBytesPerOrder: "10GB",
 	}
 	h.writeFile()
 	r, err := NewRunner(Config{
 		Home: h.th, UserHome: home, MachineID: testMach, GOOS: h.goos,
 		Euid: func() int { return h.euid }, Now: func() time.Time { return h.now },
-		Tools: h.tools, Never: &h.never,
+		Tools: h.tools, Never: &h.never, Stopper: h.stops,
 	})
 	must(t, err)
 	h.r = r

@@ -322,15 +322,15 @@ func TestCleanupRefusesRoot(t *testing.T) {
 
 func TestCleanupPushOffWithoutFile(t *testing.T) {
 	_, h := cleanupEnvTest(t)
-	fn, pol := cleanupPush(h, &bytes.Buffer{})
-	if fn != nil || pol != nil {
+	fn, pol, stop := cleanupPush(h, &bytes.Buffer{})
+	if fn != nil || pol != nil || stop != nil {
 		t.Error("cleanup is on without cleanup.yaml")
 	}
 	if code, out := runCleanup(t, "", "init", "--home", h.Dir); code != 0 {
 		t.Fatal(out)
 	}
-	fn, pol = cleanupPush(h, &bytes.Buffer{})
-	if fn == nil || pol == nil {
+	fn, pol, stop = cleanupPush(h, &bytes.Buffer{})
+	if fn == nil || pol == nil || stop == nil {
 		t.Fatal("cleanup is off with cleanup.yaml")
 	}
 	if r := pol(); r.Enabled || r.OS != runtime.GOOS {

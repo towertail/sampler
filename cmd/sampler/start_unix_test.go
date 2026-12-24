@@ -452,7 +452,7 @@ func TestStartChangeRestarts(t *testing.T) {
 	}
 
 	start("restarted, pid 888\n", "--allow-disk-scan")
-	if cfg := saved(); !cfg.AllowDiskScan || cfg.AllowControl || cfg.Endpoint != "https://x.test" {
+	if cfg := saved(); !cfg.AllowDiskScan || cfg.Endpoint != "https://x.test" {
 		t.Fatalf("config = %+v", cfg)
 	}
 	if smp.stops != 1 || len(*calls) != 1 {
@@ -466,37 +466,33 @@ func TestStartChangeRestarts(t *testing.T) {
 		t.Fatalf("stops = %d, starts = %d", smp.stops, len(*calls))
 	}
 
-	start("restarted, pid 888\n", "--allow-control")
-	if cfg := saved(); !cfg.AllowControl || !cfg.AllowDiskScan {
+	start("restarted, pid 888\n", "--allow-disk-scan=false", "--no-docker")
+	if cfg := saved(); cfg.AllowDiskScan || !cfg.NoDocker {
 		t.Fatalf("config = %+v", cfg)
 	}
-	start("restarted, pid 888\n", "--allow-disk-scan=false")
-	if cfg := saved(); cfg.AllowDiskScan || !cfg.AllowControl {
-		t.Fatalf("config = %+v", cfg)
-	}
-	start("restarted, pid 888\n", "--allow-control=false", "--no-docker")
-	if cfg := saved(); cfg.AllowControl || !cfg.NoDocker {
-		t.Fatalf("config = %+v", cfg)
-	}
-	if smp.stops != 4 || len(*calls) != 4 {
+	if smp.stops != 2 || len(*calls) != 2 {
 		t.Fatalf("stops = %d, starts = %d", smp.stops, len(*calls))
 	}
 }
 
-func TestStartChangeNotRunning(t *testing.T) {
+// An old command line and an old sampler.json with allow_control still work.
+func TestStartAcceptsAllowControl(t *testing.T) {
 	setBoot(t, &fakeBoot{})
 	fakeDetach(t, 5)
 	dir := newHomeDir(t)
 	h := daemon.NewHome(dir)
-	_ = h.SaveConfig(daemon.StartConfig{Endpoint: "https://x.test", Boot: "none"})
 	_ = h.SaveToken("tok")
+	old := `{"endpoint":"https://x.test","allow_control":true,"allow_disk_scan":true,"boot":"none"}`
+	if err := os.WriteFile(h.ConfigPath(), []byte(old), 0o600); err != nil {
+		t.Fatal(err)
+	}
 	smp := newFakeSampler(t, h)
 	code, stdout, stderr := runArgs("start", "--allow-control", "--home", dir)
 	if code != 0 || stdout != "started, pid 5\n" || smp.stops != 0 {
 		t.Fatalf("code = %d, stdout = %q, stderr = %q, stops = %d", code, stdout, stderr, smp.stops)
 	}
-	if cfg, _ := h.LoadConfig(); !cfg.AllowControl {
-		t.Fatalf("config = %+v", cfg)
+	if cfg, err := h.LoadConfig(); err != nil || !cfg.AllowDiskScan || cfg.Endpoint != "https://x.test" {
+		t.Fatalf("config = %+v, %v", cfg, err)
 	}
 }
 

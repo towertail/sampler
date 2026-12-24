@@ -39,6 +39,9 @@ var DefaultActions = []string{schema.ActionDeleteTree, schema.ActionDeleteConten
 // File is the text form of ~/.towertail/cleanup.yaml.
 type File struct {
 	Enabled bool `yaml:"enabled"`
+	// StopEnabled lets a pinned key sign stops of processes. Enabled is
+	// for cleanup only.
+	StopEnabled bool `yaml:"stop_enabled"`
 	// NodeID is set by cleanup trust.
 	NodeID       string         `yaml:"node_id"`
 	Approvers    []FileApprover `yaml:"approvers"`
@@ -64,6 +67,7 @@ type FileApprover struct {
 // Policy is a checked host file.
 type Policy struct {
 	Enabled          bool
+	StopEnabled      bool
 	NodeID           string
 	Keys             []cleanup.Key
 	MinApprovers     int
@@ -161,7 +165,7 @@ func (f File) Policy(home string, never NeverList) (Policy, error) {
 	bad := func(format string, a ...any) (Policy, error) {
 		return Policy{}, fmt.Errorf("%w: %s", ErrPolicyBad, fmt.Sprintf(format, a...))
 	}
-	p := Policy{Enabled: f.Enabled, NodeID: strings.TrimSpace(f.NodeID), MinApprovers: f.MinApprovers}
+	p := Policy{Enabled: f.Enabled, StopEnabled: f.StopEnabled, NodeID: strings.TrimSpace(f.NodeID), MinApprovers: f.MinApprovers}
 	if p.MinApprovers < 0 {
 		return bad("min_approvers must be 1 or more")
 	}
@@ -290,7 +294,8 @@ func (p Policy) AllowsAction(a string) bool { return slices.Contains(p.Actions, 
 func (p Policy) Report(goos string, euid int, loadErr error) schema.CleanupPolicyReport {
 	r := schema.CleanupPolicyReport{
 		V: schema.CleanupReportVersion, Enabled: p.Enabled && loadErr == nil, OS: goos, RunsAsRoot: euid == 0,
-		Allow: []string{}, Actions: []string{}, Approvers: []schema.CleanupApproverInfo{},
+		StopEnabled: p.StopEnabled && loadErr == nil,
+		Allow:       []string{}, Actions: []string{}, Approvers: []schema.CleanupApproverInfo{},
 	}
 	if loadErr != nil {
 		r.Error = loadErr.Error()
@@ -312,6 +317,9 @@ const fileHeader = `# Towertail cleanup host file. The sampler deletes nothing w
 # order that a pinned approver key signed (WebAuthn, user verification).
 #
 # enabled:              false turns cleanup off.
+# stop_enabled:         true lets an approver stop a process from the web
+#                       with a passkey. One signature stops one process or
+#                       one tree. The host accepts 5 stops in one hour.
 # node_id:              the node of this host. "cleanup trust" sets it.
 # approvers:            pinned keys. Add them only with "cleanup trust".
 # min_approvers:        number of different keys that must sign an order.

@@ -2,8 +2,7 @@
 // HTTPS. It buffers samples in-memory, flushes them as NDJSON (gzip
 // encoded), and retries with backoff on network / 5xx errors. A
 // concurrent heartbeat goroutine long-polls the control endpoint when
-// AllowControl or AllowDiskScan is true, or AgentDetail or Cleanup is
-// set.
+// AllowDiskScan is true, or AgentDetail, Cleanup or Stop is set.
 package push
 
 import (
@@ -22,7 +21,6 @@ import (
 	"sync"
 	"time"
 
-	"github.com/towertail/sampler/internal/proctree"
 	"github.com/towertail/sampler/pkg/schema"
 )
 
@@ -33,7 +31,6 @@ type Config struct {
 	FlushInterval time.Duration
 	BatchSize     int
 	Buffer        int
-	AllowControl  bool
 	// AllowDiskScan lets disk_scan control messages start a scan.
 	AllowDiskScan bool
 	// ScanIndexDir is the folder of the disk scan size index.
@@ -56,14 +53,14 @@ type Config struct {
 	// CleanupPolicy gives the policy that the heartbeat PUTs when it
 	// changes. Nil sends no policy.
 	CleanupPolicy PolicyFn
+	// Stop runs signed_stop messages. Nil refuses them with stop_off. The
+	// sampler sets it with Cleanup.
+	Stop StopFn
 }
 
 // allows is the value of schema.AllowHeader.
 func (c Config) allows() string {
 	var a []string
-	if c.AllowControl {
-		a = append(a, schema.AllowControl)
-	}
 	if c.AllowDiskScan {
 		a = append(a, schema.AllowDiskScan)
 	}
@@ -150,7 +147,7 @@ func (p *pusher) run(ctx context.Context, sampleFn SampleFn) error {
 	wg.Add(1)
 	go func() { defer wg.Done(); p.flush(ctx, cancel) }()
 
-	if p.cfg.AllowControl || p.cfg.AllowDiskScan || p.cfg.AgentDetail != nil || p.cfg.Cleanup != nil {
+	if p.cfg.AllowDiskScan || p.cfg.AgentDetail != nil || p.cfg.Cleanup != nil || p.cfg.Stop != nil {
 		wg.Add(1)
 		go func() { defer wg.Done(); p.heartbeat(ctx) }()
 	}
@@ -192,15 +189,12 @@ type pusher struct {
 	client *http.Client
 	ring   *ring
 	scans  *ScanRunner
-	// details runs agent_detail jobs. stopper runs kill_process messages,
-	// each in its own goroutine (stops), so a grace wait does not block
-	// the heartbeat.
+	// details runs agent_detail jobs.
 	details *DetailRunner
 	// cleanups runs disk_cleanup orders. policy sends the host policy.
 	cleanups *CleanupRunner
 	policy   *policySender
-	stopper  stopper
-	stops    sync.WaitGroup
+	stops    *StopRunner
 	stderr   io.Writer
 
 	now         func() time.Time
@@ -229,7 +223,7 @@ func newPusher(cfg Config, stderr io.Writer) *pusher {
 		details:  NewDetailRunner(cfg, client, stderr),
 		cleanups: NewCleanupRunner(cfg, client, stderr),
 		policy:   &policySender{fn: cfg.CleanupPolicy, results: newResultClient(cfg, client, stderr)},
-		stopper:  proctree.NewStopper(),
+		stops:    NewStopRunner(cfg, client, stderr),
 		stderr:   stderr,
 		now:      time.Now,
 
@@ -540,8 +534,7 @@ func (p *pusher) logAuthRejected(status int) {
 }
 
 // heartbeat long-polls the control endpoint at cfg.Heartbeat cadence.
-// It kills a process on kill_process when AllowControl is true, and
-// gives disk_scan to the ScanRunner.
+// It gives each message to the runner of its kind.
 func (p *pusher) heartbeat(ctx context.Context) {
 	t := time.NewTicker(p.cfg.Heartbeat)
 	defer t.Stop()
@@ -599,56 +592,13 @@ func (p *pusher) pollControl(ctx context.Context) {
 		if err := p.cleanups.Handle(ctx, msg); err != nil {
 			fmt.Fprintf(p.stderr, "push: disk_cleanup: %v\n", err)
 		}
-	case schema.ControlKindKillProcess:
-		if !p.cfg.AllowControl {
-			fmt.Fprintln(p.stderr, "push: kill_process: refused, --allow-control is off")
-			return
+	case schema.ControlKindSignedStop:
+		if err := p.stops.Handle(ctx, msg); err != nil {
+			fmt.Fprintf(p.stderr, "push: %v\n", err)
 		}
-		var payload schema.KillProcessPayload
-		if err := json.Unmarshal(msg.Payload, &payload); err != nil {
-			return
-		}
-		p.kill(ctx, payload)
+	default:
+		fmt.Fprintf(p.stderr, "push: ignore a message of kind %q\n", msg.Kind)
 	}
-}
-
-// stopper stops processes. proctree.Stopper is the real one.
-type stopper interface {
-	Stop(ctx context.Context, r proctree.StopRequest) (proctree.StopResult, error)
-}
-
-// defaultGrace is the wait between SIGTERM and SIGKILL when the payload
-// has no grace_s.
-const defaultGrace = 5 * time.Second
-
-// kill stops the process of a kill_process payload in a new goroutine. A
-// payload with only pid sends SIGKILL to that process.
-func (p *pusher) kill(ctx context.Context, pl schema.KillProcessPayload) {
-	req := proctree.StopRequest{PID: pl.PID, Tree: pl.Tree}
-	if pl.StartTS != "" {
-		ms, err := proctree.ParseStart(pl.StartTS)
-		if err != nil {
-			fmt.Fprintf(p.stderr, "push: kill_process: bad start_ts: %v\n", err)
-			return
-		}
-		req.StartMS = ms
-	}
-	switch {
-	case pl.GraceS > 0:
-		req.Grace = time.Duration(pl.GraceS) * time.Second
-	case pl.StartTS != "" || pl.Tree:
-		req.Grace = defaultGrace
-	}
-	p.stops.Add(1)
-	go func() {
-		defer p.stops.Done()
-		res, err := p.stopper.Stop(ctx, req)
-		if err != nil {
-			fmt.Fprintf(p.stderr, "push: kill_process: pid %d: %v\n", req.PID, err)
-			return
-		}
-		fmt.Fprintf(p.stderr, "push: kill_process: pid %d: termed %v, killed %v, gone %v\n", req.PID, res.Termed, res.Killed, res.Gone)
-	}()
 }
 
 func encodeBatch(samples []schema.Sample) ([]byte, error) {

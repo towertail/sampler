@@ -216,7 +216,7 @@ func newScanPusher(t *testing.T, url string, allow bool, f *fakeScan) (*pusher, 
 	p := newPusher(Config{
 		Endpoint: url, Token: "tok", Buffer: 100, BatchSize: 10,
 		Interval: 10 * time.Millisecond, FlushInterval: 10 * time.Millisecond, Heartbeat: 10 * time.Millisecond,
-		AllowControl: true, AllowDiskScan: allow,
+		AllowDiskScan: allow,
 	}, stderr)
 	p.scans.start = f.start
 	p.scans.results.backoff = time.Millisecond
