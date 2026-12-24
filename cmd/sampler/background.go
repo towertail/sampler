@@ -67,7 +67,7 @@ func startFlags() []cli.Flag {
 		&cli.StringFlag{Name: "join", Usage: "one-use join token: trade it for a sampler token"},
 		&cli.StringFlag{Name: "name", Usage: "host name for --join (default: the host name)"},
 		&cli.DurationFlag{Name: "interval", Value: defaultEvery, Usage: "sample cadence"},
-		&cli.BoolFlag{Name: "allow-control", Usage: "allow server-issued control messages (kill_process, with children)" + savedNote},
+		allowControlFlag(),
 		&cli.BoolFlag{Name: "allow-disk-scan", Usage: "allow server-issued disk scans (disk_scan)" + savedNote},
 		&cli.BoolFlag{Name: "insecure", Usage: "accept self-signed TLS certs"},
 		&cli.BoolFlag{Name: "no-proc-cwd", Usage: "do not send the working folder and repo of processes" + savedNote},
@@ -82,6 +82,12 @@ func startFlags() []cli.Flag {
 
 // savedNote ends the help of the flags that start saves.
 const savedNote = "; without --endpoint it changes the saved value (also =false) and restarts a running sampler"
+
+// allowControlFlag is accepted and has no effect, so that an old command
+// line still starts. The sampler stops a process only on a signed stop.
+func allowControlFlag() cli.Flag {
+	return &cli.BoolFlag{Name: "allow-control", Hidden: true, Usage: "no effect"}
+}
 
 func homeFlag() cli.Flag {
 	return &cli.StringFlag{Name: "home", Hidden: true, Usage: "sampler folder (default ~/.towertail)"}
@@ -123,7 +129,6 @@ func loadStartConfig(ctx context.Context, c *cli.Command, h daemon.Home) (cfg da
 			name string
 			v    *bool
 		}{
-			{"allow-control", &saved.AllowControl},
 			{"allow-disk-scan", &saved.AllowDiskScan},
 			{"no-proc-cwd", &saved.NoProcCwd},
 			{"no-agents", &saved.NoAgents},
@@ -147,7 +152,6 @@ func loadStartConfig(ctx context.Context, c *cli.Command, h daemon.Home) (cfg da
 	cfg = daemon.StartConfig{
 		Endpoint:      c.String("endpoint"),
 		Interval:      c.Duration("interval"),
-		AllowControl:  c.Bool("allow-control"),
 		AllowDiskScan: c.Bool("allow-disk-scan"),
 		Insecure:      c.Bool("insecure"),
 	}
@@ -338,7 +342,6 @@ func runForeground(ctx context.Context, c *cli.Command, h daemon.Home, b bootMan
 		Endpoint:      cfg.Endpoint,
 		Token:         token,
 		Interval:      cfg.Interval,
-		AllowControl:  cfg.AllowControl,
 		AllowDiskScan: cfg.AllowDiskScan,
 		ScanIndexDir:  h.ScanIndexDir(),
 		Insecure:      cfg.Insecure,
@@ -356,7 +359,7 @@ func runForeground(ctx context.Context, c *cli.Command, h daemon.Home, b bootMan
 	if ag != nil {
 		pcfg.AgentDetail = ag.detailFn(sw)
 	}
-	pcfg.Cleanup, pcfg.CleanupPolicy = cleanupPush(h, log)
+	pcfg.Cleanup, pcfg.CleanupPolicy, pcfg.Stop = cleanupPush(h, log)
 	smp := newSampler(opts, ag, true)
 	defer smp.close()
 	err = runPush(ctx, pcfg, sw.sampleFn(smp), h, b, log)

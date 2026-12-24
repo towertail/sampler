@@ -61,6 +61,9 @@ func (h Home) CleanupLogPath() string { return filepath.Join(h.Dir, "cleanup.log
 // CleanupStatePath holds the used order nonces.
 func (h Home) CleanupStatePath() string { return filepath.Join(h.Dir, "cleanup.state.json") }
 
+// CleanupPairPath is the open pairing of cleanup pair.
+func (h Home) CleanupPairPath() string { return filepath.Join(h.Dir, "cleanup.pair.json") }
+
 // AgentsCachePath is the file of the one-shot AI session cache.
 func (h Home) AgentsCachePath() string { return filepath.Join(h.Dir, "agents-cache.json") }
 
@@ -113,7 +116,6 @@ func (h Home) SavePanicsCache(write func(io.Writer) error) error {
 type StartConfig struct {
 	Endpoint      string        `json:"endpoint"`
 	Interval      time.Duration `json:"interval"`
-	AllowControl  bool          `json:"allow_control"`
 	AllowDiskScan bool          `json:"allow_disk_scan"`
 	Insecure      bool          `json:"insecure"`
 	// Boot is the reboot entry that is set: linger, launchagent, cron, none.

@@ -4,13 +4,15 @@ import "encoding/json"
 
 // Values of the kind key of a ControlNextResponse.
 const (
-	ControlKindKillProcess = "kill_process"
-	ControlKindDiskScan    = "disk_scan"
+	ControlKindDiskScan = "disk_scan"
 	// ControlKindAgentDetail asks for the detail of one AI agent.
 	ControlKindAgentDetail = "agent_detail"
 	// ControlKindDiskCleanup carries a signed cleanup order. The payload
 	// is a DiskCleanupPayload.
 	ControlKindDiskCleanup = "disk_cleanup"
+	// ControlKindSignedStop carries a signed stop order. The payload is
+	// a SignedStopPayload.
+	ControlKindSignedStop = "signed_stop"
 )
 
 // AllowHeader lists the orders that the sampler accepts, comma separated.
@@ -18,7 +20,6 @@ const AllowHeader = "X-Towertail-Allow"
 
 // Values of AllowHeader. An empty header value means none.
 const (
-	AllowControl  = "control"
 	AllowDiskScan = "disk_scan"
 	AllowCleanup  = "cleanup"
 )
@@ -78,18 +79,6 @@ type ControlNextResponse struct {
 	ID      string          `json:"id"`
 	Kind    string          `json:"kind"`
 	Payload json.RawMessage `json:"payload"`
-}
-
-// KillProcessPayload is the payload of a kill_process message. A payload
-// with only pid sends SIGKILL to that process. StartTS is the start time
-// of the process: the sampler refuses a pid that has a new start time.
-// Tree stops the children too. GraceS is the wait in seconds between
-// SIGTERM and SIGKILL.
-type KillProcessPayload struct {
-	PID     int32  `json:"pid"`
-	StartTS string `json:"start_ts,omitempty"`
-	Tree    bool   `json:"tree,omitempty"`
-	GraceS  int    `json:"grace_s,omitempty"`
 }
 
 // AgentDetailPayload is the payload of an agent_detail message. The

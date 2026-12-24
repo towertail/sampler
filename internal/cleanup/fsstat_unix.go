@@ -24,8 +24,8 @@ func allocBytes(fi fs.FileInfo) int64 {
 	return fi.Size()
 }
 
-// fileOwner returns the uid of the owner of fi.
-func fileOwner(fi fs.FileInfo) (int, bool) {
+// fileOwner returns the uid of the owner of fi. Tests replace it.
+var fileOwner = func(fi fs.FileInfo) (int, bool) {
 	st, ok := fi.Sys().(*syscall.Stat_t)
 	if !ok {
 		return 0, false

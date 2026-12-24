@@ -30,9 +30,12 @@ type LogEntry struct {
 	State     string   `json:"state,omitempty"`
 	Bytes     int64    `json:"bytes,omitempty"`
 	Approvers []string `json:"approvers,omitempty"`
+	// PID and Tree are the target of a stop.
+	PID  int32 `json:"pid,omitempty"`
+	Tree bool  `json:"tree,omitempty"`
 }
 
-// Log is cleanup.log: JSON lines, mode 0600, append only. At 10 MB it
+// Log is cleanup.log, with the orders and the stops: JSON lines, mode 0600, append only. At 10 MB it
 // keeps one old file (cleanup.log.1).
 type Log struct {
 	mu   sync.Mutex

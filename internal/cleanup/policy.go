@@ -39,6 +39,9 @@ var DefaultActions = []string{schema.ActionDeleteTree, schema.ActionDeleteConten
 // File is the text form of ~/.towertail/cleanup.yaml.
 type File struct {
 	Enabled bool `yaml:"enabled"`
+	// StopEnabled lets a pinned key sign stops of processes. Enabled is
+	// for cleanup only.
+	StopEnabled bool `yaml:"stop_enabled"`
 	// NodeID is set by cleanup trust.
 	NodeID       string         `yaml:"node_id"`
 	Approvers    []FileApprover `yaml:"approvers"`
@@ -64,6 +67,7 @@ type FileApprover struct {
 // Policy is a checked host file.
 type Policy struct {
 	Enabled          bool
+	StopEnabled      bool
 	NodeID           string
 	Keys             []cleanup.Key
 	MinApprovers     int
@@ -85,39 +89,13 @@ func LoadPolicy(path, home string, euid int, never NeverList) (Policy, error) {
 // owner, a mode wider than 0600, and a folder that others can write.
 func ReadFile(path string, euid int) (File, error) {
 	var f File
-	fi, err := os.Lstat(path)
-	if errors.Is(err, fs.ErrNotExist) {
+	raw, err := readSafe(path, euid)
+	switch {
+	case errors.Is(err, fs.ErrNotExist):
 		return f, ErrNoPolicy
-	}
-	if err != nil {
+	case err != nil:
 		return f, fmt.Errorf("%w: %v", ErrPolicyPerm, err)
-	}
-	if err := safeEntry(fi, euid, false); err != nil {
-		return f, fmt.Errorf("%w: %s: %v", ErrPolicyPerm, path, err)
-	}
-	dir := filepath.Dir(path)
-	di, err := os.Lstat(dir)
-	if err != nil {
-		return f, fmt.Errorf("%w: %v", ErrPolicyPerm, err)
-	}
-	if err := safeEntry(di, euid, true); err != nil {
-		return f, fmt.Errorf("%w: %s: %v", ErrPolicyPerm, dir, err)
-	}
-	fh, err := os.OpenFile(path, os.O_RDONLY|noFollow, 0)
-	if err != nil {
-		return f, fmt.Errorf("%w: %v", ErrPolicyPerm, err)
-	}
-	defer fh.Close()
-	// The file must be the one that Lstat saw.
-	oi, err := fh.Stat()
-	if err != nil || !os.SameFile(fi, oi) {
-		return f, fmt.Errorf("%w: the file changed", ErrPolicyPerm)
-	}
-	raw, err := io.ReadAll(io.LimitReader(fh, maxFileBytes+1))
-	if err != nil {
-		return f, fmt.Errorf("%w: %v", ErrPolicyBad, err)
-	}
-	if len(raw) > maxFileBytes {
+	case len(raw) > maxFileBytes:
 		return f, fmt.Errorf("%w: the file is larger than 1 MiB", ErrPolicyBad)
 	}
 	dec := yaml.NewDecoder(bytes.NewReader(raw))
@@ -129,6 +107,67 @@ func ReadFile(path string, euid int) (File, error) {
 		return f, fmt.Errorf("%w: %v", ErrPolicyBad, err)
 	}
 	return f, nil
+}
+
+// readSafe reads a file that only euid can change, with the checks of
+// ReadFile. It reads at most 1 byte more than maxFileBytes.
+func readSafe(path string, euid int) ([]byte, error) {
+	fi, err := os.Lstat(path)
+	if err != nil {
+		return nil, err
+	}
+	if err := safeEntry(fi, euid, false); err != nil {
+		return nil, fmt.Errorf("%s: %v", path, err)
+	}
+	dir := filepath.Dir(path)
+	di, err := os.Lstat(dir)
+	if err != nil {
+		return nil, err
+	}
+	if err := safeEntry(di, euid, true); err != nil {
+		return nil, fmt.Errorf("%s: %v", dir, err)
+	}
+	fh, err := os.OpenFile(path, os.O_RDONLY|noFollow, 0)
+	if err != nil {
+		return nil, err
+	}
+	defer fh.Close()
+	// The file must be the one that Lstat saw.
+	oi, err := fh.Stat()
+	if err != nil || !os.SameFile(fi, oi) {
+		return nil, errors.New("the file changed")
+	}
+	return io.ReadAll(io.LimitReader(fh, maxFileBytes+1))
+}
+
+// writeSafe replaces path with b, in mode 0600, through a temp file in
+// the same folder.
+func writeSafe(path string, b []byte) error {
+	dir := filepath.Dir(path)
+	if err := os.MkdirAll(dir, 0o700); err != nil {
+		return err
+	}
+	tmp, err := os.CreateTemp(dir, ".cleanup-*")
+	if err != nil {
+		return err
+	}
+	defer os.Remove(tmp.Name())
+	if err := tmp.Chmod(0o600); err != nil {
+		tmp.Close()
+		return err
+	}
+	if _, err := tmp.Write(b); err != nil {
+		tmp.Close()
+		return err
+	}
+	if err := tmp.Sync(); err != nil {
+		tmp.Close()
+		return err
+	}
+	if err := tmp.Close(); err != nil {
+		return err
+	}
+	return os.Rename(tmp.Name(), path)
 }
 
 // safeEntry checks the type, the owner and the mode of a host file or
@@ -161,7 +200,7 @@ func (f File) Policy(home string, never NeverList) (Policy, error) {
 	bad := func(format string, a ...any) (Policy, error) {
 		return Policy{}, fmt.Errorf("%w: %s", ErrPolicyBad, fmt.Sprintf(format, a...))
 	}
-	p := Policy{Enabled: f.Enabled, NodeID: strings.TrimSpace(f.NodeID), MinApprovers: f.MinApprovers}
+	p := Policy{Enabled: f.Enabled, StopEnabled: f.StopEnabled, NodeID: strings.TrimSpace(f.NodeID), MinApprovers: f.MinApprovers}
 	if p.MinApprovers < 0 {
 		return bad("min_approvers must be 1 or more")
 	}
@@ -290,7 +329,8 @@ func (p Policy) AllowsAction(a string) bool { return slices.Contains(p.Actions, 
 func (p Policy) Report(goos string, euid int, loadErr error) schema.CleanupPolicyReport {
 	r := schema.CleanupPolicyReport{
 		V: schema.CleanupReportVersion, Enabled: p.Enabled && loadErr == nil, OS: goos, RunsAsRoot: euid == 0,
-		Allow: []string{}, Actions: []string{}, Approvers: []schema.CleanupApproverInfo{},
+		StopEnabled: p.StopEnabled && loadErr == nil,
+		Allow:       []string{}, Actions: []string{}, Approvers: []schema.CleanupApproverInfo{},
 	}
 	if loadErr != nil {
 		r.Error = loadErr.Error()
@@ -312,6 +352,9 @@ const fileHeader = `# Towertail cleanup host file. The sampler deletes nothing w
 # order that a pinned approver key signed (WebAuthn, user verification).
 #
 # enabled:              false turns cleanup off.
+# stop_enabled:         true lets an approver stop a process from the web
+#                       with a passkey. One signature stops one process or
+#                       one tree. The host accepts 5 stops in one hour.
 # node_id:              the node of this host. "cleanup trust" sets it.
 # approvers:            pinned keys. Add them only with "cleanup trust".
 # min_approvers:        number of different keys that must sign an order.
@@ -347,46 +390,27 @@ func (f File) Marshal() ([]byte, error) {
 	return buf.Bytes(), nil
 }
 
-// Write replaces the host file at path with mode 0600, through a temp
-// file in the same folder.
+// Write replaces the host file at path with mode 0600.
 func (f File) Write(path string) error {
 	b, err := f.Marshal()
 	if err != nil {
 		return err
 	}
-	dir := filepath.Dir(path)
-	if err := os.MkdirAll(dir, 0o700); err != nil {
-		return err
-	}
-	tmp, err := os.CreateTemp(dir, ".cleanup-*")
-	if err != nil {
-		return err
-	}
-	defer os.Remove(tmp.Name())
-	if err := tmp.Chmod(0o600); err != nil {
-		tmp.Close()
-		return err
-	}
-	if _, err := tmp.Write(b); err != nil {
-		tmp.Close()
-		return err
-	}
-	if err := tmp.Sync(); err != nil {
-		tmp.Close()
-		return err
-	}
-	if err := tmp.Close(); err != nil {
-		return err
-	}
-	return os.Rename(tmp.Name(), path)
+	return writeSafe(path, b)
 }
 
-// Template is the file that cleanup init writes: cleanup off, no keys and
-// no allow roots.
-func Template() []byte {
-	b, err := File{MinApprovers: 1, Actions: DefaultActions, MaxBytesPerOrder: "50GB"}.Marshal()
-	if err != nil {
-		panic(err)
+// NewFile is a new host file: cleanup off, stops off, no keys and no
+// allow roots.
+func NewFile() File {
+	return File{MinApprovers: 1, Actions: DefaultActions, MaxBytesPerOrder: "50GB"}
+}
+
+// Pin adds the approver, in the place of one with the same key. A node id
+// that is not empty replaces the node of the file.
+func (f *File) Pin(a FileApprover, nodeID string) {
+	f.Approvers = slices.DeleteFunc(f.Approvers, func(o FileApprover) bool { return o.Fingerprint == a.Fingerprint })
+	f.Approvers = append(f.Approvers, a)
+	if nodeID != "" {
+		f.NodeID = nodeID
 	}
-	return b
 }

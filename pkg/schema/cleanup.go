@@ -177,6 +177,67 @@ const (
 	Busy            = "busy"
 )
 
+// Codes of a refused stop (StopReport.Code). A stop uses the codes of a
+// cleanup order too.
+const (
+	StopOff     = "stop_off"
+	RateLimited = "rate_limited"
+	ProcessGone = "gone"
+	Protected   = "protected"
+)
+
+// StopOrderVersion is the v of a StopOrder and a StopReport.
+const StopOrderVersion = 1
+
+// StopOrder stops one process. The WebAuthn challenge is
+// cleanup.StopHash of it.
+type StopOrder struct {
+	V         int    `json:"v"`
+	ID        string `json:"id"`
+	NodeID    string `json:"node_id"`
+	MachineID string `json:"machine_id"`
+	PID       int32  `json:"pid"`
+	// StartTS is UTC with 3 decimals and Z, as FormatTS gives. The host
+	// refuses each other form.
+	StartTS string `json:"start_ts"`
+	Tree    bool   `json:"tree"`
+	// IssuedTS and ExpiresTS are Unix seconds.
+	IssuedTS  int64 `json:"issued_ts"`
+	ExpiresTS int64 `json:"expires_ts"`
+	// Nonce is base64url (no padding) of 16 random bytes.
+	Nonce string `json:"nonce"`
+}
+
+// SignedStopPayload is the payload of a signed_stop message.
+type SignedStopPayload struct {
+	Order    StopOrder       `json:"order"`
+	Approval CleanupApproval `json:"approval"`
+}
+
+// Values of StopReport.State. StopFailed means that the checks passed,
+// but a signal gave an error.
+const (
+	StopDone    = "done"
+	StopRefused = "refused"
+	StopFailed  = "failed"
+)
+
+// StopReport is the body of PUT /v1/stop-orders/{id}/report.
+type StopReport struct {
+	V       int    `json:"v"`
+	OrderID string `json:"order_id"`
+	State   string `json:"state"`
+	// Code is set for a refused stop.
+	Code   string `json:"code,omitempty"`
+	Reason string `json:"reason,omitempty"`
+	// Approver is the fingerprint of the key that signed.
+	Approver  string  `json:"approver,omitempty"`
+	Termed    []int32 `json:"termed"`
+	Killed    []int32 `json:"killed"`
+	Gone      []int32 `json:"gone"`
+	StartedTS string  `json:"started_ts"`
+}
+
 // CleanupReportVersion is the v of a CleanupReport and a
 // CleanupPolicyReport.
 const CleanupReportVersion = 1
@@ -210,10 +271,12 @@ type CleanupItemResult struct {
 // CleanupPolicyReport is the body of PUT /v1/sampler/cleanup-policy. It
 // tells the server what the host file allows. It holds no secret.
 type CleanupPolicyReport struct {
-	V          int    `json:"v"`
-	Enabled    bool   `json:"enabled"`
-	OS         string `json:"os"`
-	RunsAsRoot bool   `json:"runs_as_root"`
+	V       int  `json:"v"`
+	Enabled bool `json:"enabled"`
+	// StopEnabled is true when the host accepts signed stops.
+	StopEnabled bool   `json:"stop_enabled"`
+	OS          string `json:"os"`
+	RunsAsRoot  bool   `json:"runs_as_root"`
 	// Error is set when the host file is bad.
 	Error            string                `json:"error,omitempty"`
 	Allow            []string              `json:"allow"`

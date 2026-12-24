@@ -9,6 +9,7 @@ import (
 	"os"
 	"path/filepath"
 	"runtime"
+	"slices"
 	"strings"
 	"sync"
 	"testing"
@@ -306,31 +307,233 @@ func TestCleanupTrustServerNoYes(t *testing.T) {
 	}
 }
 
-func TestCleanupRefusesRoot(t *testing.T) {
+// A sampler of root accepts stops and key pairing, but no cleanup.
+func TestCleanupSetRootEnable(t *testing.T) {
 	_, h := cleanupEnvTest(t)
 	cleanupEuid = func() int { return 0 }
-	for _, args := range [][]string{{"init"}, {"trust"}, {"untrust", "SHA256:x"}, {"status"}} {
+	for _, args := range [][]string{{"init"}, {"set", "--enable"}, {"set", "--stop", "--enable"}} {
 		code, out := runCleanup(t, "", append(args, "--home", h.Dir)...)
 		if code != 2 || !strings.Contains(out, "root") {
 			t.Errorf("%v: code %d: %s", args, code, out)
 		}
 	}
 	if _, err := os.Stat(h.CleanupPath()); err == nil {
-		t.Error("init as root wrote the file")
+		t.Fatal("cleanup as root wrote the file")
+	}
+	// The report refuses the file here, because its owner is not uid 0.
+	code, out := runCleanup(t, "", "set", "--home", h.Dir, "--stop")
+	if f, err := cleanup.ReadFile(h.CleanupPath(), os.Geteuid()); code != 0 || err != nil || !f.StopEnabled || f.Enabled {
+		t.Errorf("set --stop: code %d: %s, file = %+v, %v", code, out, f, err)
+	}
+}
+
+// setCleanup runs cleanup set and gives the printed report.
+func setCleanup(t *testing.T, h daemon.Home, args ...string) schema.CleanupPolicyReport {
+	t.Helper()
+	code, out := runCleanup(t, "", append([]string{"set", "--home", h.Dir}, args...)...)
+	var rep schema.CleanupPolicyReport
+	if err := json.Unmarshal([]byte(out), &rep); code != 0 || err != nil {
+		t.Fatalf("set %v: code %d: %s", args, code, out)
+	}
+	return rep
+}
+
+func TestCleanupSetKeepsOtherSwitch(t *testing.T) {
+	userHome, h := cleanupEnvTest(t)
+	a, b := filepath.Join(userHome, "a,b"), filepath.Join(userHome, "c")
+	steps := []struct {
+		args          []string
+		enabled, stop bool
+		allow         []string
+	}{
+		{[]string{"--stop"}, false, true, nil},
+		{[]string{"--enable", "--allow", a}, true, true, []string{a}},
+		{[]string{"--stop=false"}, true, false, []string{a}},
+		{[]string{"--stop", "--allow", b}, true, true, []string{b}},
+		{[]string{"--enable=false"}, false, true, []string{b}},
+		{[]string{"--max-bytes", "1GB"}, false, true, []string{b}},
+	}
+	for _, s := range steps {
+		rep := setCleanup(t, h, s.args...)
+		f, err := cleanup.ReadFile(h.CleanupPath(), os.Geteuid())
+		if err != nil || f.Enabled != s.enabled || f.StopEnabled != s.stop || !slices.Equal(f.Allow, s.allow) {
+			t.Fatalf("%v: file = %+v, %v", s.args, f, err)
+		}
+		if rep.StopEnabled != s.stop {
+			t.Errorf("%v: report = %+v", s.args, rep)
+		}
+	}
+}
+
+func TestCleanupSetNoFlagsWritesNothing(t *testing.T) {
+	_, h := cleanupEnvTest(t)
+	setCleanup(t, h)
+	if _, err := os.Stat(h.CleanupPath()); err == nil {
+		t.Fatal("set with no flag made the file")
+	}
+	// A comment stays only when nothing writes the file again.
+	if err := os.MkdirAll(h.Dir, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	before := []byte("# mine\nstop_enabled: true\n")
+	if err := os.WriteFile(h.CleanupPath(), before, 0o600); err != nil {
+		t.Fatal(err)
+	}
+	setCleanup(t, h)
+	if got, _ := os.ReadFile(h.CleanupPath()); !bytes.Equal(got, before) {
+		t.Errorf("file = %q", got)
+	}
+}
+
+func TestCleanupSetBadFolder(t *testing.T) {
+	userHome, h := cleanupEnvTest(t)
+	setCleanup(t, h, "--enable")
+	before, err := os.ReadFile(h.CleanupPath())
+	if err != nil {
+		t.Fatal(err)
+	}
+	code, out := runCleanup(t, "", "set", "--home", h.Dir, "--stop", "--allow", filepath.Join(userHome, ".ssh"))
+	if code != 2 || !strings.Contains(out, "never list") {
+		t.Errorf("code %d: %s", code, out)
+	}
+	if got, _ := os.ReadFile(h.CleanupPath()); !bytes.Equal(got, before) {
+		t.Errorf("file = %q", got)
+	}
+}
+
+// pairTest gives a home with a server that has a key, and an open pairing.
+func pairTest(t *testing.T) (daemon.Home, *trustServer, string) {
+	t.Helper()
+	oldEvery, oldFor := trustPollEvery, pairWaitFor
+	trustPollEvery = 5 * time.Millisecond
+	t.Cleanup(func() { trustPollEvery, pairWaitFor = oldEvery, oldFor })
+	_, h := cleanupEnvTest(t)
+	a := cleanuptest.New("towertail.com", "https://app.towertail.com")
+	srv := &trustServer{key: schema.CleanupTrustKey{
+		Name: "Fritz MacBook", User: "fritz@example.com", CredentialID: a.CredentialID(),
+		PublicKey: base64.StdEncoding.EncodeToString(a.SPKI()), RPID: "towertail.com",
+		Origins: []string{"https://app.towertail.com"}, NodeID: "node-9",
+	}, code: "ABC234", expires: time.Now().Add(time.Hour).UTC().Format(time.RFC3339)}
+	hs := httptest.NewServer(srv)
+	t.Cleanup(hs.Close)
+	if err := h.SaveConfig(daemon.StartConfig{Endpoint: hs.URL}); err != nil {
+		t.Fatal(err)
+	}
+	if err := h.SaveToken("tok"); err != nil {
+		t.Fatal(err)
+	}
+	code, out := runCleanup(t, "", "pair", "start", "--home", h.Dir, "--name", "host-a")
+	if want := `{"code":"ABC234","expires_ts":"` + srv.expires + `"}` + "\n"; code != 0 || out != want || srv.start.Name != "host-a" {
+		t.Fatalf("pair start: code %d: %s", code, out)
+	}
+	return h, srv, pkgcleanup.Fingerprint(a.SPKI())
+}
+
+func pairWait(t *testing.T, h daemon.Home) pairState {
+	t.Helper()
+	code, out := runCleanup(t, "", "pair", "wait", "--home", h.Dir)
+	var st pairState
+	if err := json.Unmarshal([]byte(out), &st); code != 0 || err != nil {
+		t.Fatalf("pair wait: code %d: %s", code, out)
+	}
+	return st
+}
+
+func TestCleanupPairAccept(t *testing.T) {
+	h, _, fp := pairTest(t)
+	if st := pairWait(t, h); st != (pairState{schema.TrustReady, "Fritz MacBook", "fritz@example.com", fp}) {
+		t.Fatalf("wait = %+v", st)
+	}
+	if _, err := os.Stat(h.CleanupPath()); err == nil {
+		t.Fatal("wait pinned the key")
+	}
+	code, out := runCleanup(t, "", "pair", "accept", "--home", h.Dir, fp)
+	if code != 0 || !strings.Contains(out, fp) {
+		t.Fatalf("accept: code %d: %s", code, out)
+	}
+	f, err := cleanup.ReadFile(h.CleanupPath(), os.Geteuid())
+	if err != nil || len(f.Approvers) != 1 || f.Approvers[0].Fingerprint != fp || f.NodeID != "node-9" || f.Enabled || f.StopEnabled {
+		t.Errorf("file = %+v, %v", f, err)
+	}
+	if _, err := os.Stat(h.CleanupPairPath()); err == nil {
+		t.Error("the pairing stays after accept")
+	}
+}
+
+func TestCleanupPairAcceptWrongFingerprint(t *testing.T) {
+	h, _, fp := pairTest(t)
+	if code, out := runCleanup(t, "", "pair", "accept", "--home", h.Dir, fp); code != 1 {
+		t.Errorf("accept before wait: code %d: %s", code, out)
+	}
+	pairWait(t, h)
+	for want, args := range map[int][]string{1: {"SHA256:other"}, 2: nil} {
+		if code, out := runCleanup(t, "", append([]string{"pair", "accept", "--home", h.Dir}, args...)...); code != want {
+			t.Errorf("accept %v: code %d: %s", args, code, out)
+		}
+	}
+	if _, err := os.Stat(h.CleanupPath()); err == nil {
+		t.Error("a wrong fingerprint pinned a key")
+	}
+}
+
+// The approver gives the key once, so a second wait reads the saved one.
+func TestCleanupPairWaitKeepsKey(t *testing.T) {
+	h, srv, _ := pairTest(t)
+	pairWaitFor = time.Nanosecond
+	if st := pairWait(t, h); st.State != schema.TrustWaiting {
+		t.Fatalf("first wait = %+v", st)
+	}
+	pairWaitFor = time.Minute
+	first := pairWait(t, h)
+	polls := srv.polls
+	if second := pairWait(t, h); first.State != schema.TrustReady || second != first || srv.polls != polls {
+		t.Errorf("first = %+v, second = %+v, polls %d then %d", first, second, polls, srv.polls)
+	}
+}
+
+func TestCleanupPairDrop(t *testing.T) {
+	h, _, fp := pairTest(t)
+	pairWait(t, h)
+	if code, out := runCleanup(t, "", "pair", "drop", "--home", h.Dir); code != 0 || out != "{}\n" {
+		t.Fatalf("drop: code %d: %s", code, out)
+	}
+	for _, args := range [][]string{{"wait"}, {"accept", fp}} {
+		if code, out := runCleanup(t, "", append([]string{"pair", args[0], "--home", h.Dir}, args[1:]...)...); code != 1 {
+			t.Errorf("%v after drop: code %d: %s", args, code, out)
+		}
+	}
+}
+
+func TestCleanupPairExpired(t *testing.T) {
+	h, _, fp := pairTest(t)
+	pairWait(t, h)
+	p, err := cleanup.LoadPending(h.CleanupPairPath(), os.Geteuid())
+	if err != nil {
+		t.Fatal(err)
+	}
+	p.ExpiresTS = time.Now().Add(-time.Second).UTC().Format(time.RFC3339)
+	if err := p.Save(h.CleanupPairPath()); err != nil {
+		t.Fatal(err)
+	}
+	if code, out := runCleanup(t, "", "pair", "accept", "--home", h.Dir, fp); code != 1 || !strings.Contains(out, "expired") {
+		t.Errorf("accept: code %d: %s", code, out)
+	}
+	if _, err := os.Stat(h.CleanupPath()); err == nil {
+		t.Error("an expired pairing pinned a key")
 	}
 }
 
 func TestCleanupPushOffWithoutFile(t *testing.T) {
 	_, h := cleanupEnvTest(t)
-	fn, pol := cleanupPush(h, &bytes.Buffer{})
-	if fn != nil || pol != nil {
+	fn, pol, stop := cleanupPush(h, &bytes.Buffer{})
+	if fn != nil || pol != nil || stop != nil {
 		t.Error("cleanup is on without cleanup.yaml")
 	}
 	if code, out := runCleanup(t, "", "init", "--home", h.Dir); code != 0 {
 		t.Fatal(out)
 	}
-	fn, pol = cleanupPush(h, &bytes.Buffer{})
-	if fn == nil || pol == nil {
+	fn, pol, stop = cleanupPush(h, &bytes.Buffer{})
+	if fn == nil || pol == nil || stop == nil {
 		t.Fatal("cleanup is off with cleanup.yaml")
 	}
 	if r := pol(); r.Enabled || r.OS != runtime.GOOS {
