@@ -126,13 +126,13 @@ func TestLoadPolicyBad(t *testing.T) {
 
 func TestTemplate(t *testing.T) {
 	h := newHost(t)
-	must(t, os.WriteFile(h.th.CleanupPath(), Template(), 0o600))
+	must(t, os.WriteFile(h.th.CleanupPath(), newTemplate(t), 0o600))
 	p, err := h.load()
 	must(t, err)
 	if p.Enabled || len(p.Keys) != 0 || len(p.Allow) != 0 || p.MaxBytesPerOrder != 50_000_000_000 {
 		t.Errorf("template policy = %+v", p)
 	}
-	if !strings.HasPrefix(string(Template()), "# Towertail cleanup host file") {
+	if !strings.HasPrefix(string(newTemplate(t)), "# Towertail cleanup host file") {
 		t.Error("no header")
 	}
 	fi, _ := os.Stat(h.th.CleanupPath())
@@ -140,4 +140,10 @@ func TestTemplate(t *testing.T) {
 	if fi, _ = os.Stat(h.th.CleanupPath()); fi.Mode().Perm() != 0o600 {
 		t.Errorf("mode %v", fi.Mode().Perm())
 	}
+}
+
+func newTemplate(t *testing.T) []byte {
+	b, err := NewFile().Marshal()
+	must(t, err)
+	return b
 }

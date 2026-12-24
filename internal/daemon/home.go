@@ -61,6 +61,9 @@ func (h Home) CleanupLogPath() string { return filepath.Join(h.Dir, "cleanup.log
 // CleanupStatePath holds the used order nonces.
 func (h Home) CleanupStatePath() string { return filepath.Join(h.Dir, "cleanup.state.json") }
 
+// CleanupPairPath is the open pairing of cleanup pair.
+func (h Home) CleanupPairPath() string { return filepath.Join(h.Dir, "cleanup.pair.json") }
+
 // AgentsCachePath is the file of the one-shot AI session cache.
 func (h Home) AgentsCachePath() string { return filepath.Join(h.Dir, "agents-cache.json") }
 
