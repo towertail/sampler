@@ -125,20 +125,7 @@ func loadStartConfig(ctx context.Context, c *cli.Command, h daemon.Home) (cfg da
 		if savedErr != nil {
 			return saved, "", false, savedErr
 		}
-		for _, f := range []struct {
-			name string
-			v    *bool
-		}{
-			{"allow-disk-scan", &saved.AllowDiskScan},
-			{"no-proc-cwd", &saved.NoProcCwd},
-			{"no-agents", &saved.NoAgents},
-			{"no-docker", &saved.NoDocker},
-			{"no-nfs-log", &saved.NoNFSLog},
-		} {
-			if c.IsSet(f.name) && *f.v != c.Bool(f.name) {
-				*f.v, changed = c.Bool(f.name), true
-			}
-		}
+		changed = applySavedFlags(c, &saved)
 		if tokErr != nil {
 			return saved, token, false, tokErr
 		}
@@ -149,34 +136,16 @@ func loadStartConfig(ctx context.Context, c *cli.Command, h daemon.Home) (cfg da
 		}
 		return saved, token, changed, nil
 	}
-	cfg = daemon.StartConfig{
-		Endpoint:      c.String("endpoint"),
-		Interval:      c.Duration("interval"),
-		AllowDiskScan: c.Bool("allow-disk-scan"),
-		Insecure:      c.Bool("insecure"),
-	}
 	if savedErr == nil {
-		cfg.Boot = saved.Boot
-		cfg.NoProcCwd = saved.NoProcCwd
-		cfg.NoAgents = saved.NoAgents
-		cfg.NoDocker = saved.NoDocker
-		cfg.NoNFSLog = saved.NoNFSLog
-		if cfg.Endpoint == "" {
-			cfg.Endpoint = saved.Endpoint
-		}
+		cfg = saved
 	}
-	if c.IsSet("no-proc-cwd") {
-		cfg.NoProcCwd = c.Bool("no-proc-cwd")
+	if v := c.String("endpoint"); v != "" {
+		cfg.Endpoint = v
 	}
-	if c.IsSet("no-agents") {
-		cfg.NoAgents = c.Bool("no-agents")
-	}
-	if c.IsSet("no-docker") {
-		cfg.NoDocker = c.Bool("no-docker")
-	}
-	if c.IsSet("no-nfs-log") {
-		cfg.NoNFSLog = c.Bool("no-nfs-log")
-	}
+	cfg.Interval = c.Duration("interval")
+	cfg.Insecure = c.Bool("insecure")
+	cfg.AllowDiskScan = false // A new config turns scans on only by the flag.
+	applySavedFlags(c, &cfg)
 	if cfg.Endpoint == "" {
 		return cfg, "", false, &exitError{code: 2, msg: "--endpoint required"}
 	}
@@ -198,6 +167,26 @@ func loadStartConfig(ctx context.Context, c *cli.Command, h daemon.Home) (cfg da
 		return cfg, "", false, err
 	}
 	return cfg, token, false, nil
+}
+
+// applySavedFlags copies the flags that are set to cfg. It reports a
+// changed value.
+func applySavedFlags(c *cli.Command, cfg *daemon.StartConfig) (changed bool) {
+	for _, f := range []struct {
+		name string
+		v    *bool
+	}{
+		{"allow-disk-scan", &cfg.AllowDiskScan},
+		{"no-proc-cwd", &cfg.NoProcCwd},
+		{"no-agents", &cfg.NoAgents},
+		{"no-docker", &cfg.NoDocker},
+		{"no-nfs-log", &cfg.NoNFSLog},
+	} {
+		if c.IsSet(f.name) && *f.v != c.Bool(f.name) {
+			*f.v, changed = c.Bool(f.name), true
+		}
+	}
+	return changed
 }
 
 // joinHost trades the join token for a sampler token. A new endpoint

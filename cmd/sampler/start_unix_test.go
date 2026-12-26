@@ -110,199 +110,52 @@ func TestStartTokenFromStdin(t *testing.T) {
 	}
 }
 
-func TestStartSavesNoProcCwd(t *testing.T) {
-	setBoot(t, &fakeBoot{})
-	fakeDetach(t, 3)
-	setStdin(t, strings.NewReader("tok\n"))
-	dir := newHomeDir(t)
-	h := daemon.NewHome(dir)
-	saved := func() daemon.StartConfig {
-		cfg, err := h.LoadConfig()
-		if err != nil {
-			t.Fatal(err)
-		}
-		return cfg
-	}
+func TestStartSavesFlag(t *testing.T) {
+	for _, tt := range []struct {
+		flag, key string
+		v         func(*daemon.StartConfig) *bool
+	}{
+		{"--no-proc-cwd", "no_proc_cwd", func(c *daemon.StartConfig) *bool { return &c.NoProcCwd }},
+		{"--no-agents", "no_agents", func(c *daemon.StartConfig) *bool { return &c.NoAgents }},
+		{"--no-docker", "no_docker", func(c *daemon.StartConfig) *bool { return &c.NoDocker }},
+		{"--no-nfs-log", "no_nfs_log", func(c *daemon.StartConfig) *bool { return &c.NoNFSLog }},
+	} {
+		t.Run(tt.flag, func(t *testing.T) {
+			setBoot(t, &fakeBoot{})
+			fakeDetach(t, 3)
+			dir := newHomeDir(t)
+			h := daemon.NewHome(dir)
+			// start runs the command and compares the full config and the token.
+			start := func(want bool, token string, args ...string) {
+				t.Helper()
+				if code, _, stderr := runArgs(append([]string{"start", "--home", dir}, args...)...); code != 0 {
+					t.Fatalf("start %v: code = %d, stderr = %q", args, code, stderr)
+				}
+				wantCfg := daemon.StartConfig{Endpoint: "https://x.test", Interval: 10 * time.Second, Boot: "none"}
+				*tt.v(&wantCfg) = want
+				if cfg, err := h.LoadConfig(); err != nil || cfg != wantCfg {
+					t.Fatalf("start %v: config = %+v, %v, want %+v", args, cfg, err, wantCfg)
+				}
+				if tok, _ := h.LoadToken(); tok != token {
+					t.Fatalf("start %v: token = %q, want %q", args, tok, token)
+				}
+			}
+			setup := func(want bool, token string, args ...string) {
+				t.Helper()
+				setStdin(t, strings.NewReader(token+"\n"))
+				start(want, token, append([]string{"--endpoint", "https://x.test", "--token-file", "-", "--boot", "none"}, args...)...)
+			}
 
-	args := []string{"start", "--endpoint", "https://x.test", "--token-file", "-", "--boot", "none", "--home", dir}
-	if code, _, stderr := runArgs(append(args, "--no-proc-cwd")...); code != 0 {
-		t.Fatalf("code = %d, stderr = %q", code, stderr)
-	}
-	if !saved().NoProcCwd {
-		t.Fatal("--no-proc-cwd: not saved")
-	}
-	if b, _ := os.ReadFile(h.ConfigPath()); !strings.Contains(string(b), `"no_proc_cwd": true`) {
-		t.Fatalf("config = %s", b)
-	}
-
-	// Only this flag: change only this value.
-	before := saved()
-	if code, _, stderr := runArgs("start", "--no-proc-cwd=false", "--home", dir); code != 0 {
-		t.Fatalf("code = %d, stderr = %q", code, stderr)
-	}
-	after := saved()
-	if after.NoProcCwd {
-		t.Fatal("--no-proc-cwd=false: still on")
-	}
-	before.NoProcCwd = false
-	if after != before {
-		t.Fatalf("other values changed: %+v -> %+v", before, after)
-	}
-	if tok, _ := h.LoadToken(); tok != "tok" {
-		t.Fatalf("token = %q", tok)
-	}
-
-	// A new config from flags keeps the saved value when the flag is not set.
-	if code, _, stderr := runArgs("start", "--no-proc-cwd", "--home", dir); code != 0 {
-		t.Fatalf("code = %d, stderr = %q", code, stderr)
-	}
-	setStdin(t, strings.NewReader("tok2\n"))
-	if code, _, stderr := runArgs(args...); code != 0 {
-		t.Fatalf("code = %d, stderr = %q", code, stderr)
-	}
-	if !saved().NoProcCwd {
-		t.Fatal("new config lost the saved value")
-	}
-}
-
-func TestStartSavesNoAgents(t *testing.T) {
-	setBoot(t, &fakeBoot{})
-	fakeDetach(t, 3)
-	setStdin(t, strings.NewReader("tok\n"))
-	dir := newHomeDir(t)
-	h := daemon.NewHome(dir)
-	saved := func() daemon.StartConfig {
-		cfg, err := h.LoadConfig()
-		if err != nil {
-			t.Fatal(err)
-		}
-		return cfg
-	}
-
-	args := []string{"start", "--endpoint", "https://x.test", "--token-file", "-", "--boot", "none", "--home", dir}
-	if code, _, stderr := runArgs(args...); code != 0 {
-		t.Fatalf("code = %d, stderr = %q", code, stderr)
-	}
-	if saved().NoAgents {
-		t.Fatal("agents are on by default")
-	}
-	if code, _, stderr := runArgs("start", "--no-agents", "--home", dir); code != 0 {
-		t.Fatalf("code = %d, stderr = %q", code, stderr)
-	}
-	if !saved().NoAgents {
-		t.Fatal("--no-agents: not saved")
-	}
-	if b, _ := os.ReadFile(h.ConfigPath()); !strings.Contains(string(b), `"no_agents": true`) {
-		t.Fatalf("config = %s", b)
-	}
-
-	// A new config from flags keeps the saved value.
-	setStdin(t, strings.NewReader("tok2\n"))
-	if code, _, stderr := runArgs(args...); code != 0 {
-		t.Fatalf("code = %d, stderr = %q", code, stderr)
-	}
-	if !saved().NoAgents {
-		t.Fatal("new config lost the saved value")
-	}
-	if code, _, stderr := runArgs("start", "--no-agents=false", "--home", dir); code != 0 {
-		t.Fatalf("code = %d, stderr = %q", code, stderr)
-	}
-	if saved().NoAgents {
-		t.Fatal("--no-agents=false: still on")
-	}
-}
-
-func TestStartSavesNoDocker(t *testing.T) {
-	setBoot(t, &fakeBoot{})
-	fakeDetach(t, 3)
-	setStdin(t, strings.NewReader("tok\n"))
-	dir := newHomeDir(t)
-	h := daemon.NewHome(dir)
-	saved := func() daemon.StartConfig {
-		cfg, err := h.LoadConfig()
-		if err != nil {
-			t.Fatal(err)
-		}
-		return cfg
-	}
-
-	args := []string{"start", "--endpoint", "https://x.test", "--token-file", "-", "--boot", "none", "--home", dir}
-	if code, _, stderr := runArgs(args...); code != 0 {
-		t.Fatalf("code = %d, stderr = %q", code, stderr)
-	}
-	if saved().NoDocker {
-		t.Fatal("Docker is on by default")
-	}
-	if code, _, stderr := runArgs("start", "--no-docker", "--home", dir); code != 0 {
-		t.Fatalf("code = %d, stderr = %q", code, stderr)
-	}
-	if !saved().NoDocker {
-		t.Fatal("--no-docker: not saved")
-	}
-	if b, _ := os.ReadFile(h.ConfigPath()); !strings.Contains(string(b), `"no_docker": true`) {
-		t.Fatalf("config = %s", b)
-	}
-
-	// A new config from flags keeps the saved value.
-	setStdin(t, strings.NewReader("tok2\n"))
-	if code, _, stderr := runArgs(args...); code != 0 {
-		t.Fatalf("code = %d, stderr = %q", code, stderr)
-	}
-	if !saved().NoDocker {
-		t.Fatal("new config lost the saved value")
-	}
-	if code, _, stderr := runArgs("start", "--no-docker=false", "--home", dir); code != 0 {
-		t.Fatalf("code = %d, stderr = %q", code, stderr)
-	}
-	if saved().NoDocker {
-		t.Fatal("--no-docker=false: still on")
-	}
-}
-
-func TestStartSavesNoNFSLog(t *testing.T) {
-	setBoot(t, &fakeBoot{})
-	fakeDetach(t, 3)
-	setStdin(t, strings.NewReader("tok\n"))
-	dir := newHomeDir(t)
-	h := daemon.NewHome(dir)
-	saved := func() daemon.StartConfig {
-		cfg, err := h.LoadConfig()
-		if err != nil {
-			t.Fatal(err)
-		}
-		return cfg
-	}
-
-	args := []string{"start", "--endpoint", "https://x.test", "--token-file", "-", "--boot", "none", "--home", dir}
-	if code, _, stderr := runArgs(args...); code != 0 {
-		t.Fatalf("code = %d, stderr = %q", code, stderr)
-	}
-	if saved().NoNFSLog {
-		t.Fatal("the NFS log is on by default")
-	}
-	if code, _, stderr := runArgs("start", "--no-nfs-log", "--home", dir); code != 0 {
-		t.Fatalf("code = %d, stderr = %q", code, stderr)
-	}
-	if !saved().NoNFSLog {
-		t.Fatal("--no-nfs-log: not saved")
-	}
-	if b, _ := os.ReadFile(h.ConfigPath()); !strings.Contains(string(b), `"no_nfs_log": true`) {
-		t.Fatalf("config = %s", b)
-	}
-
-	// A new config from flags keeps the saved value.
-	setStdin(t, strings.NewReader("tok2\n"))
-	if code, _, stderr := runArgs(args...); code != 0 {
-		t.Fatalf("code = %d, stderr = %q", code, stderr)
-	}
-	if !saved().NoNFSLog {
-		t.Fatal("new config lost the saved value")
-	}
-	if code, _, stderr := runArgs("start", "--no-nfs-log=false", "--home", dir); code != 0 {
-		t.Fatalf("code = %d, stderr = %q", code, stderr)
-	}
-	if saved().NoNFSLog {
-		t.Fatal("--no-nfs-log=false: still on")
+			setup(false, "tok")
+			start(true, "tok", tt.flag)
+			if b, _ := os.ReadFile(h.ConfigPath()); !strings.Contains(string(b), `"`+tt.key+`": true`) {
+				t.Fatalf("config = %s", b)
+			}
+			// A new config from flags keeps the saved value when the flag is not set.
+			setup(true, "tok2")
+			start(false, "tok2", tt.flag+"=false")
+			setup(true, "tok3", tt.flag)
+		})
 	}
 }
 
@@ -496,18 +349,21 @@ func TestStartAcceptsAllowControl(t *testing.T) {
 	}
 }
 
-func TestStartChangeRestartsService(t *testing.T) {
+func TestStartUsesService(t *testing.T) {
 	for _, tt := range []struct {
-		boot string
-		want []string
+		name, boot string
+		restart    bool
+		want       string
 	}{
-		{"linger", []string{"stop", "start"}},
-		{"launchagent+cron", []string{"start"}},
+		{"linger start", "linger", false, "start"},
+		{"linger restart", "linger", true, "stop,start"},
+		{"launchagent start", "launchagent+cron", false, "start"},
+		{"launchagent restart", "launchagent+cron", true, "start"},
 	} {
-		t.Run(tt.boot, func(t *testing.T) {
+		t.Run(tt.name, func(t *testing.T) {
 			fb := &fakeBoot{}
 			setBoot(t, fb)
-			fakeDetach(t, 5)
+			calls := fakeDetach(t, 5)
 			old := startWait
 			startWait = 50 * time.Millisecond
 			t.Cleanup(func() { startWait = old })
@@ -516,14 +372,18 @@ func TestStartChangeRestartsService(t *testing.T) {
 			_ = h.SaveConfig(daemon.StartConfig{Endpoint: "https://x.test", Boot: tt.boot})
 			_ = h.SaveToken("tok")
 			smp := newFakeSampler(t, h)
-			smp.run(777)
-			// No process takes the lock after the service start, so the start falls back to detach.
-			code, stdout, stderr := runArgs("start", "--allow-disk-scan", "--home", dir)
-			if code != 0 || stdout != "restarted, pid 5\n" || smp.stops != 1 {
-				t.Fatalf("code = %d, stdout = %q, stderr = %q, stops = %d", code, stdout, stderr, smp.stops)
+			args, verb, stops := []string{"start", "--home", dir}, "started", 0
+			if tt.restart {
+				smp.run(777)
+				args, verb, stops = append(args, "--allow-disk-scan"), "restarted", 1
 			}
-			if strings.Join(fb.serviceUsed, ",") != strings.Join(tt.want, ",") {
-				t.Fatalf("service = %v, want %v", fb.serviceUsed, tt.want)
+			// No process takes the lock after the service start, so the start falls back to detach.
+			code, stdout, stderr := runArgs(args...)
+			if code != 0 || stdout != verb+", pid 5\n" || smp.stops != stops || len(*calls) != 1 {
+				t.Fatalf("code = %d, stdout = %q, stderr = %q, stops = %d, starts = %d", code, stdout, stderr, smp.stops, len(*calls))
+			}
+			if got := strings.Join(fb.serviceUsed, ","); got != tt.want {
+				t.Fatalf("service = %q, want %q", got, tt.want)
 			}
 		})
 	}
@@ -595,41 +455,6 @@ func TestStartBootNoneDisablesEntry(t *testing.T) {
 	}
 	if cfg, _ := h.LoadConfig(); cfg.Boot != "none" {
 		t.Fatalf("saved boot = %q", cfg.Boot)
-	}
-}
-
-func TestStartLingerUsesSystemd(t *testing.T) {
-	fb := &fakeBoot{}
-	setBoot(t, fb)
-	calls := fakeDetach(t, 5)
-	dir := newHomeDir(t)
-	h := daemon.NewHome(dir)
-	_ = h.SaveConfig(daemon.StartConfig{Endpoint: "https://x.test", Boot: "linger"})
-	_ = h.SaveToken("tok")
-	// No process takes the lock, so the wait fails and the start falls back to detach.
-	old := startWait
-	startWait = 50 * time.Millisecond
-	t.Cleanup(func() { startWait = old })
-	code, stdout, stderr := runArgs("start", "--home", dir)
-	if code != 0 || len(fb.serviceUsed) != 1 || fb.serviceUsed[0] != "start" || len(*calls) != 1 {
-		t.Fatalf("code = %d, stdout = %q, stderr = %q, service = %v", code, stdout, stderr, fb.serviceUsed)
-	}
-}
-
-func TestStartLaunchAgentUsesService(t *testing.T) {
-	fb := &fakeBoot{}
-	setBoot(t, fb)
-	calls := fakeDetach(t, 5)
-	dir := newHomeDir(t)
-	h := daemon.NewHome(dir)
-	_ = h.SaveConfig(daemon.StartConfig{Endpoint: "https://x.test", Boot: "launchagent+cron"})
-	_ = h.SaveToken("tok")
-	old := startWait
-	startWait = 50 * time.Millisecond
-	t.Cleanup(func() { startWait = old })
-	code, stdout, stderr := runArgs("start", "--home", dir)
-	if code != 0 || len(fb.serviceUsed) != 1 || fb.serviceUsed[0] != "start" || len(*calls) != 1 {
-		t.Fatalf("code = %d, stdout = %q, stderr = %q, service = %v", code, stdout, stderr, fb.serviceUsed)
 	}
 }
 
