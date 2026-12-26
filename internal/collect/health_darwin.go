@@ -3,6 +3,7 @@ package collect
 import (
 	"golang.org/x/sys/unix"
 
+	"github.com/towertail/sampler/internal/proctree"
 	"github.com/towertail/sampler/pkg/schema"
 )
 
@@ -15,29 +16,14 @@ func memPressurePct(freePct uint32) int {
 	return 100 - int(freePct)
 }
 
-// sZomb is p_stat for a zombie in <sys/proc.h>.
-const sZomb = 5
-
 func healthPlatform(h *schema.HealthInfo) []string {
 	var errs []string
 
-	// One sysctl returns every kinfo_proc; no per-process calls.
-	procs, err := unix.SysctlKinfoProcSlice("kern.proc.all")
-	if err != nil {
+	if tbl, err := proctree.Read(); err != nil {
 		errs = append(errs, "health.procs: "+err.Error())
 	} else {
-		entries := make([]procEntry, 0, len(procs))
-		for i := range procs {
-			p := &procs[i]
-			entries = append(entries, procEntry{
-				pid:    p.Proc.P_pid,
-				ppid:   p.Eproc.Ppid,
-				name:   unix.ByteSliceToString(p.Proc.P_comm[:]),
-				zombie: p.Proc.P_stat == sZomb,
-			})
-		}
-		applyProcEntries(h, entries)
-		used := int64(len(procs))
+		applyProcs(h, tbl)
+		used := int64(h.Procs)
 		h.PidsUsed = &used
 	}
 	if v, err := unix.SysctlUint32("kern.maxproc"); err == nil {

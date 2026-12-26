@@ -29,6 +29,8 @@ type Entry struct {
 	// TTY is "" when the process has no terminal, else the name that ps
 	// shows, for example ttys004 or pts/3.
 	TTY string
+	// Zombie is always false on Windows.
+	Zombie bool
 }
 
 // Usage is the usage of one process from the CPU window.

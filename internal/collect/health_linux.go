@@ -1,22 +1,21 @@
 package collect
 
 import (
-	"bytes"
 	"os"
 	"strconv"
 	"strings"
 
+	"github.com/towertail/sampler/internal/proctree"
 	"github.com/towertail/sampler/pkg/schema"
 )
 
 func healthPlatform(h *schema.HealthInfo) []string {
 	var errs []string
 
-	entries, err := scanProcStat("/proc")
-	if err != nil {
+	if tbl, err := proctree.Read(); err != nil {
 		errs = append(errs, "health.procs: "+err.Error())
 	} else {
-		applyProcEntries(h, entries)
+		applyProcs(h, tbl)
 	}
 
 	// /proc/loadavg field 4 is "running/total" scheduling entities
@@ -54,58 +53,6 @@ func healthPlatform(h *schema.HealthInfo) []string {
 
 	h.PSI = readPSI("/proc/pressure")
 	return errs
-}
-
-// scanProcStat reads pid, comm, state, and ppid from every
-// /proc/<pid>/stat. It is much cheaper than a full gopsutil process
-// build: one small read per process and no other files.
-func scanProcStat(root string) ([]procEntry, error) {
-	dir, err := os.ReadDir(root)
-	if err != nil {
-		return nil, err
-	}
-	out := make([]procEntry, 0, len(dir))
-	buf := make([]byte, 512)
-	for _, d := range dir {
-		pid, err := strconv.ParseInt(d.Name(), 10, 32)
-		if err != nil {
-			continue
-		}
-		f, err := os.Open(root + "/" + d.Name() + "/stat")
-		if err != nil {
-			continue
-		}
-		n, _ := f.Read(buf)
-		f.Close()
-		if e, ok := parseProcStat(buf[:n]); ok {
-			e.pid = int32(pid)
-			out = append(out, e)
-		}
-	}
-	return out, nil
-}
-
-// parseProcStat parses "pid (comm) S ppid ...". comm can contain
-// spaces and parens, so split on the last ')'.
-func parseProcStat(b []byte) (procEntry, bool) {
-	open := bytes.IndexByte(b, '(')
-	close := bytes.LastIndexByte(b, ')')
-	if open < 0 || close < open || close+2 >= len(b) {
-		return procEntry{}, false
-	}
-	rest := strings.Fields(string(b[close+2:]))
-	if len(rest) < 2 {
-		return procEntry{}, false
-	}
-	ppid, err := strconv.ParseInt(rest[1], 10, 32)
-	if err != nil {
-		return procEntry{}, false
-	}
-	return procEntry{
-		ppid:   int32(ppid),
-		name:   string(b[open+1 : close]),
-		zombie: rest[0] == "Z",
-	}, true
 }
 
 func readInt(path string) (int64, error) {

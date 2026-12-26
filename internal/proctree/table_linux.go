@@ -81,6 +81,7 @@ func parseProcStat(b []byte, bootSec int64) (Entry, bool) {
 		Name:    string(b[open+1 : end]),
 		StartMS: bootSec*1000 + int64(ticks*1000/clockTicks),
 		TTY:     ttyName(ttyNr),
+		Zombie:  rest[0] == "Z",
 	}, true
 }
 

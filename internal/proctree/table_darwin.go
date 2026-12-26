@@ -13,6 +13,9 @@ import (
 // nodev is the tdev value of a process with no terminal.
 const nodev = -1
 
+// sZomb is p_stat for a zombie in <sys/proc.h>.
+const sZomb = 5
+
 func readTable() ([]Entry, error) {
 	procs, err := unix.SysctlKinfoProcSlice("kern.proc.all")
 	if err != nil {
@@ -28,6 +31,7 @@ func readTable() ([]Entry, error) {
 			StartMS: p.Proc.P_starttime.Sec*1000 + int64(p.Proc.P_starttime.Usec)/1000,
 			UID:     int32(p.Eproc.Ucred.Uid),
 			TTY:     ttyName(p.Eproc.Tdev),
+			Zombie:  p.Proc.P_stat == sZomb,
 		})
 	}
 	return out, nil

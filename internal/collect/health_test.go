@@ -3,28 +3,29 @@ package collect
 import (
 	"testing"
 
+	"github.com/towertail/sampler/internal/proctree"
 	"github.com/towertail/sampler/pkg/schema"
 )
 
-func TestApplyProcEntries(t *testing.T) {
-	var capped []procEntry
+func TestApplyProcs(t *testing.T) {
+	var capped []proctree.Entry
 	for i := int32(1); i <= 5; i++ {
-		capped = append(capped, procEntry{pid: i, name: "p"})
-		capped = append(capped, procEntry{pid: 100 + i, ppid: i, zombie: true})
+		capped = append(capped, proctree.Entry{PID: i, Name: "p"})
+		capped = append(capped, proctree.Entry{PID: 100 + i, PPID: i, Zombie: true})
 	}
 	tests := []struct {
 		name    string
-		entries []procEntry
+		entries []proctree.Entry
 		check   func(t *testing.T, h schema.HealthInfo)
 	}{
-		{"zombies by parent", []procEntry{
-			{pid: 1, ppid: 0, name: "init"},
-			{pid: 10, ppid: 1, name: "firebolt"},
-			{pid: 20, ppid: 1, name: "cron"},
-			{pid: 11, ppid: 10, name: "oom_tripwire", zombie: true},
-			{pid: 12, ppid: 10, name: "oom_tripwire", zombie: true},
-			{pid: 13, ppid: 10, name: "oom_tripwire", zombie: true},
-			{pid: 21, ppid: 20, name: "sh", zombie: true},
+		{"zombies by parent", []proctree.Entry{
+			{PID: 1, PPID: 0, Name: "init"},
+			{PID: 10, PPID: 1, Name: "firebolt"},
+			{PID: 20, PPID: 1, Name: "cron"},
+			{PID: 11, PPID: 10, Name: "oom_tripwire", Zombie: true},
+			{PID: 12, PPID: 10, Name: "oom_tripwire", Zombie: true},
+			{PID: 13, PPID: 10, Name: "oom_tripwire", Zombie: true},
+			{PID: 21, PPID: 20, Name: "sh", Zombie: true},
 		}, func(t *testing.T, h schema.HealthInfo) {
 			if h.Procs != 7 {
 				t.Errorf("Procs = %d, want 7", h.Procs)
@@ -39,7 +40,7 @@ func TestApplyProcEntries(t *testing.T) {
 				t.Errorf("top parent = %+v", p)
 			}
 		}},
-		{"no zombies", []procEntry{{pid: 1, name: "init"}}, func(t *testing.T, h schema.HealthInfo) {
+		{"no zombies", []proctree.Entry{{PID: 1, Name: "init"}}, func(t *testing.T, h schema.HealthInfo) {
 			if h.Zombies == nil || *h.Zombies != 0 {
 				t.Errorf("Zombies = %v, want 0", h.Zombies)
 			}
@@ -56,7 +57,7 @@ func TestApplyProcEntries(t *testing.T) {
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
 			var h schema.HealthInfo
-			applyProcEntries(&h, tt.entries)
+			applyProcs(&h, proctree.NewTable(tt.entries))
 			tt.check(t, h)
 		})
 	}
