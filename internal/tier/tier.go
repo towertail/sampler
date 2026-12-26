@@ -62,9 +62,6 @@ func NewRunner[T any](name string, o Options, fn Func[T]) *Runner[T] {
 	return &Runner[T]{name: name, opts: o, fn: fn}
 }
 
-// Name returns the collector name used in skipped entries.
-func (r *Runner[T]) Name() string { return r.name }
-
 // Get starts a run when none is busy and the last run is older than
 // Every. It waits for the run until Wait after the run start. Late, it
 // gives the last good value with a skipped entry.

@@ -17,9 +17,6 @@ func TestRunnerFresh(t *testing.T) {
 	if !res.Has || res.Value != 7 || res.Skip != nil || len(res.Errs) != 1 {
 		t.Fatalf("res = %+v", res)
 	}
-	if r.Name() != "x" {
-		t.Errorf("name = %q", r.Name())
-	}
 }
 
 func TestRunnerTimeoutKeepsLastGood(t *testing.T) {
