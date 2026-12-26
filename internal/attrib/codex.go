@@ -8,14 +8,12 @@ import (
 	"io"
 	"io/fs"
 	"path"
-	"slices"
 	"strings"
 	"time"
 )
 
 const (
 	codexMaxDays    = 14
-	codexMaxCands   = 8
 	codexMetaMax    = 1 << 20
 	codexScanLines  = 400
 	codexScanBuffer = 2 << 20
@@ -93,11 +91,11 @@ func (c *Codex) Detail(ctx context.Context, a Agent) Agent {
 		return a
 	}
 	for _, file := range c.candidates(ctx, a) {
-		meta, ok := c.meta(file.path)
+		meta, ok := c.meta(file)
 		if !ok || a.Cwd != "" && meta.Payload.Cwd != "" && meta.Payload.Cwd != a.Cwd {
 			continue
 		}
-		if id := rolloutID(file.path); id != "" {
+		if id := rolloutID(file); id != "" {
 			a.SessionID = id
 		} else if a.SessionID == "" {
 			a.SessionID = meta.Payload.ID
@@ -105,56 +103,33 @@ func (c *Codex) Detail(ctx context.Context, a Agent) Agent {
 		if a.Version == "" {
 			a.Version = meta.Payload.CLIVersion
 		}
-		title, model := c.scan(file.path)
+		title, model := c.scan(file)
 		if a.Title == "" {
 			a.Title = title
 		}
 		if a.Model == "" {
 			a.Model = model
 		}
-		a.Ref = file.path
+		a.Ref = file
 		return a
 	}
 	return a
 }
 
-type candidate struct {
-	path  string
-	mtime time.Time
-}
-
 // candidates lists the rollout files that changed after the process
 // start, newest first.
-func (c *Codex) candidates(ctx context.Context, a Agent) []candidate {
+func (c *Codex) candidates(ctx context.Context, a Agent) []string {
 	now := c.now()
-	start := time.UnixMilli(a.StartMS)
 	// The day folder uses local time. Start one day early for a zone gap.
-	day := start.In(now.Location())
+	day := time.UnixMilli(a.StartMS).In(now.Location())
 	d := time.Date(day.Year(), day.Month(), day.Day()-1, 12, 0, 0, 0, now.Location())
-	var out []candidate
+	var dirs []string
 	for n := 0; n < codexMaxDays && d.Before(now.AddDate(0, 0, 1)); n, d = n+1, d.AddDate(0, 0, 1) {
-		if ctx.Err() != nil {
-			return nil
-		}
-		dir := path.Join(".codex", "sessions", d.Format("2006"), d.Format("01"), d.Format("02"))
-		ents, err := fs.ReadDir(c.home, dir)
-		if err != nil {
-			continue
-		}
-		for _, e := range ents {
-			name := e.Name()
-			if e.IsDir() || !strings.HasPrefix(name, "rollout-") || !strings.HasSuffix(name, ".jsonl") {
-				continue
-			}
-			info, err := e.Info()
-			if err != nil || info.ModTime().Before(start) {
-				continue
-			}
-			out = append(out, candidate{path.Join(dir, name), info.ModTime()})
-		}
+		dirs = append(dirs, path.Join(".codex", "sessions", d.Format("2006"), d.Format("01"), d.Format("02")))
 	}
-	slices.SortFunc(out, func(x, y candidate) int { return y.mtime.Compare(x.mtime) })
-	return out[:min(len(out), codexMaxCands)]
+	return newestSince(ctx, c.home, dirs, a.StartMS, func(name string) bool {
+		return strings.HasPrefix(name, "rollout-") && strings.HasSuffix(name, ".jsonl")
+	})
 }
 
 // meta reads the first record of a rollout file (session_meta).

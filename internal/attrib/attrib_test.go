@@ -217,7 +217,7 @@ func TestSampleIdleRollUp(t *testing.T) {
 		es = append(es, ent(pid, 2, "claude"))
 		use[pid] = proctree.Usage{CPUPct: 1, RSS: 10_000_000}
 	}
-	res := sample(newEngine(&fakeAgent{}, []DriverProfile{NewShell(), NewDetached()}, Options{}), table(es...), use)
+	res := sample(newEngine(&fakeAgent{}, []DriverProfile{NewShell()}, Options{}), table(es...), use)
 	l := res.List
 	if len(l.Items) != 0 || l.Idle.Count != 3 || l.Total != l.Active+l.Idle.Count {
 		t.Fatalf("list = %+v", l)
@@ -356,21 +356,16 @@ func TestSampleShellNeedsTTY(t *testing.T) {
 func TestSampleDetachedWhenNoLayer(t *testing.T) {
 	tbl := table(ent(1, 0, "launchd"), ent(100, 1, "claude"))
 	use := usage(map[int32]float64{100: 50})
-	for name, drivers := range map[string][]DriverProfile{
-		"engine only": nil,
-		"profile":     {NewShell(), NewDetached()},
-	} {
-		it := sample(newEngine(&fakeAgent{}, drivers, Options{}), tbl, use).List.Items[0]
-		if len(it.Drivers) != 1 || it.Drivers[0].Kind != "detached" || !it.Drivers[0].Primary {
-			t.Errorf("%s: drivers = %+v", name, it.Drivers)
-		}
+	it := sample(newEngine(&fakeAgent{}, nil, Options{}), tbl, use).List.Items[0]
+	if len(it.Drivers) != 1 || it.Drivers[0].Kind != "detached" || !it.Drivers[0].Primary {
+		t.Errorf("drivers = %+v", it.Drivers)
 	}
 
 	// A shell layer replaces the detached layer.
 	sh := ent(10, 1, "zsh")
 	sh.TTY = "ttys001"
 	tbl = table(ent(1, 0, "launchd"), sh, ent(100, 10, "claude"))
-	it := sample(newEngine(&fakeAgent{}, []DriverProfile{NewShell(), NewDetached()}, Options{}), tbl, use).List.Items[0]
+	it = sample(newEngine(&fakeAgent{}, []DriverProfile{NewShell()}, Options{}), tbl, use).List.Items[0]
 	if !slices.Equal(layerKinds(it), []string{"shell"}) {
 		t.Errorf("layers = %v, want [shell]", layerKinds(it))
 	}

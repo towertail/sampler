@@ -291,7 +291,6 @@ func (t *Attributor) findStack(s *scanned, r *root) stack {
 			st.add(hits.layers[i], hits.uids[i], hits.profs[i], hits.ranks[i])
 		}
 	}
-	st = dropRankZero(st)
 	if len(st.layers) == 0 {
 		if l, uid, ok := detachedLayer(r.e, anc); ok {
 			st.add(l, uid, nil, 0)
@@ -328,20 +327,6 @@ func overlay(base, extra Env) Env {
 			maps.Copy(out, base)
 		}
 		out[k] = v
-	}
-	return out
-}
-
-// dropRankZero removes the rank 0 layers when a layer with rank > 0 exists.
-func dropRankZero(st stack) stack {
-	if !slices.ContainsFunc(st.ranks, func(r int) bool { return r > 0 }) {
-		return st
-	}
-	var out stack
-	for i, r := range st.ranks {
-		if r > 0 {
-			out.add(st.layers[i], st.uids[i], st.profs[i], r)
-		}
 	}
 	return out
 }

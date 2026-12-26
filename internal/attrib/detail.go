@@ -95,7 +95,6 @@ func (t *Attributor) runJob(ctx context.Context, j *detailJob) {
 	defer t.mu.Unlock()
 	j.e.busy = false
 	j.e.at = t.opts.Now()
-	j.e.failed = !ok
 	if ok {
 		j.e.agent, j.e.layers = agent, layers
 	}

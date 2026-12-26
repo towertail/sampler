@@ -6,14 +6,11 @@ import (
 	"io"
 	"io/fs"
 	"path"
-	"slices"
 	"strings"
-	"time"
 )
 
 const (
 	opencodeMaxProjects = 100
-	opencodeMaxCands    = 8
 	opencodeFileMax     = 1 << 20
 )
 
@@ -65,7 +62,7 @@ func (o *OpenCode) Detail(ctx context.Context, a Agent) Agent {
 		return a
 	}
 	for _, file := range o.candidates(ctx, a) {
-		s, ok := o.read(file.path)
+		s, ok := o.read(file)
 		if !ok || a.Cwd != "" && s.Directory != "" && s.Directory != a.Cwd {
 			continue
 		}
@@ -78,42 +75,26 @@ func (o *OpenCode) Detail(ctx context.Context, a Agent) Agent {
 		if a.Title == "" && !opencodePlaceholder(s.Title) {
 			a.Title = promptTitle(s.Title)
 		}
-		a.Ref = file.path
+		a.Ref = file
 		return a
 	}
 	return a
 }
 
-func (o *OpenCode) candidates(ctx context.Context, a Agent) []candidate {
-	start := time.UnixMilli(a.StartMS)
+func (o *OpenCode) candidates(ctx context.Context, a Agent) []string {
 	projects, err := fs.ReadDir(o.home, opencodeSessionDir)
 	if err != nil {
 		return nil
 	}
-	var out []candidate
-	for i, pd := range projects {
-		if i >= opencodeMaxProjects || ctx.Err() != nil {
-			break
-		}
-		if !pd.IsDir() {
-			continue
-		}
-		dir := path.Join(opencodeSessionDir, pd.Name())
-		ents, err := fs.ReadDir(o.home, dir)
-		if err != nil {
-			continue
-		}
-		for _, e := range ents {
-			if e.IsDir() || !strings.HasPrefix(e.Name(), "ses_") || !strings.HasSuffix(e.Name(), ".json") {
-				continue
-			}
-			if info, err := e.Info(); err == nil && !info.ModTime().Before(start) {
-				out = append(out, candidate{path.Join(dir, e.Name()), info.ModTime()})
-			}
+	var dirs []string
+	for _, pd := range projects[:min(len(projects), opencodeMaxProjects)] {
+		if pd.IsDir() {
+			dirs = append(dirs, path.Join(opencodeSessionDir, pd.Name()))
 		}
 	}
-	slices.SortFunc(out, func(x, y candidate) int { return y.mtime.Compare(x.mtime) })
-	return out[:min(len(out), opencodeMaxCands)]
+	return newestSince(ctx, o.home, dirs, a.StartMS, func(name string) bool {
+		return strings.HasPrefix(name, "ses_") && strings.HasSuffix(name, ".json")
+	})
 }
 
 func (o *OpenCode) read(file string) (opencodeSession, bool) {

@@ -56,25 +56,31 @@ func (p Proc) Cwd() string {
 	return p.cwd()
 }
 
-// Agent is one agent process with its session context.
+// Agent is one agent process with its session context. The JSON tags of
+// Agent and Layer are the format of the cache file.
 type Agent struct {
-	Kind     string
-	PID      int32
-	StartMS  int64
-	Headless bool
+	Kind     string `json:"kind"`
+	PID      int32  `json:"-"`
+	StartMS  int64  `json:"-"`
+	Headless bool   `json:"headless,omitempty"`
 	// SessionID, Title, Status, Version and Model are the session context.
-	SessionID, Title, Status, Version, Model, Cwd string
+	SessionID string `json:"session_id,omitempty"`
+	Title     string `json:"title,omitempty"`
+	Status    string `json:"status,omitempty"`
+	Version   string `json:"version,omitempty"`
+	Model     string `json:"model,omitempty"`
+	Cwd       string `json:"cwd,omitempty"`
 	// Ref is a key that the profile owns, for example the transcript
 	// path. It never goes on the wire.
-	Ref string
+	Ref string `json:"ref,omitempty"`
 }
 
 // Layer is one driver of the stack above an agent.
 type Layer struct {
-	Kind    string
-	PID     int32
-	StartMS int64
-	Ctx     map[string]string
+	Kind    string            `json:"kind"`
+	PID     int32             `json:"pid"`
+	StartMS int64             `json:"start_ms"`
+	Ctx     map[string]string `json:"ctx,omitempty"`
 }
 
 // AgentProfile knows one kind of agent.
@@ -142,7 +148,6 @@ type entry struct {
 	agent  Agent
 	layers []Layer
 	at     time.Time
-	failed bool
 	busy   bool
 }
 

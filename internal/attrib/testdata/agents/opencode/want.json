@@ -9,30 +9,18 @@
     "name": "opencode",
     "match": true,
     "session": {
-      "Kind": "opencode",
-      "PID": 71010,
-      "StartMS": 1796140800000,
-      "Headless": false,
-      "SessionID": "",
-      "Title": "",
-      "Status": "",
-      "Version": "",
-      "Model": "prov/model-x",
-      "Cwd": "/Users/dev/oc",
-      "Ref": ""
+      "kind": "opencode",
+      "model": "prov/model-x",
+      "cwd": "/Users/dev/oc"
     },
     "detail": {
-      "Kind": "opencode",
-      "PID": 71010,
-      "StartMS": 1796140800000,
-      "Headless": false,
-      "SessionID": "ses_abc123",
-      "Title": "Refactor the config loader",
-      "Status": "",
-      "Version": "1.0.191",
-      "Model": "prov/model-x",
-      "Cwd": "/Users/dev/oc",
-      "Ref": ".local/share/opencode/storage/session/proj1/ses_abc123.json"
+      "kind": "opencode",
+      "session_id": "ses_abc123",
+      "title": "Refactor the config loader",
+      "version": "1.0.191",
+      "model": "prov/model-x",
+      "cwd": "/Users/dev/oc",
+      "ref": ".local/share/opencode/storage/session/proj1/ses_abc123.json"
     }
   },
   {
@@ -40,30 +28,14 @@
     "name": "opencode",
     "match": true,
     "session": {
-      "Kind": "opencode",
-      "PID": 71020,
-      "StartMS": 1796140800000,
-      "Headless": true,
-      "SessionID": "",
-      "Title": "",
-      "Status": "",
-      "Version": "",
-      "Model": "",
-      "Cwd": "/Users/dev/none",
-      "Ref": ""
+      "kind": "opencode",
+      "headless": true,
+      "cwd": "/Users/dev/none"
     },
     "detail": {
-      "Kind": "opencode",
-      "PID": 71020,
-      "StartMS": 1796140800000,
-      "Headless": true,
-      "SessionID": "",
-      "Title": "",
-      "Status": "",
-      "Version": "",
-      "Model": "",
-      "Cwd": "/Users/dev/none",
-      "Ref": ""
+      "kind": "opencode",
+      "headless": true,
+      "cwd": "/Users/dev/none"
     }
   },
   {

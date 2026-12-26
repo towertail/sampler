@@ -18,31 +18,11 @@ type cacheFile struct {
 }
 
 type cacheEntry struct {
-	PID    int32        `json:"pid"`
-	Start  int64        `json:"start_ms"`
-	At     time.Time    `json:"at"`
-	Failed bool         `json:"failed,omitempty"`
-	Agent  cacheAgent   `json:"agent"`
-	Layers []cacheLayer `json:"layers,omitempty"`
-}
-
-type cacheAgent struct {
-	Kind      string `json:"kind"`
-	Headless  bool   `json:"headless,omitempty"`
-	SessionID string `json:"session_id,omitempty"`
-	Title     string `json:"title,omitempty"`
-	Status    string `json:"status,omitempty"`
-	Version   string `json:"version,omitempty"`
-	Model     string `json:"model,omitempty"`
-	Cwd       string `json:"cwd,omitempty"`
-	Ref       string `json:"ref,omitempty"`
-}
-
-type cacheLayer struct {
-	Kind  string            `json:"kind"`
-	PID   int32             `json:"pid"`
-	Start int64             `json:"start_ms"`
-	Ctx   map[string]string `json:"ctx,omitempty"`
+	PID    int32     `json:"pid"`
+	Start  int64     `json:"start_ms"`
+	At     time.Time `json:"at"`
+	Agent  Agent     `json:"agent"`
+	Layers []Layer   `json:"layers,omitempty"`
 }
 
 // SaveCache writes the detail cache as JSON. It writes no env value and
@@ -54,18 +34,7 @@ func (t *Attributor) SaveCache(w io.Writer) error {
 		if e.at.IsZero() {
 			continue
 		}
-		a := e.agent
-		ce := cacheEntry{
-			PID: k.pid, Start: k.start, At: e.at, Failed: e.failed,
-			Agent: cacheAgent{
-				Kind: a.Kind, Headless: a.Headless, SessionID: a.SessionID, Title: a.Title,
-				Status: a.Status, Version: a.Version, Model: a.Model, Cwd: a.Cwd, Ref: a.Ref,
-			},
-		}
-		for _, l := range e.layers {
-			ce.Layers = append(ce.Layers, cacheLayer{Kind: l.Kind, PID: l.PID, Start: l.StartMS, Ctx: l.Ctx})
-		}
-		f.Entries = append(f.Entries, ce)
+		f.Entries = append(f.Entries, cacheEntry{PID: k.pid, Start: k.start, At: e.at, Agent: e.agent, Layers: e.layers})
 	}
 	t.mu.Unlock()
 	return json.NewEncoder(w).Encode(f)
@@ -88,16 +57,8 @@ func (t *Attributor) LoadCache(r io.Reader) error {
 			if now.Sub(ce.At) > cacheMaxAge {
 				continue
 			}
-			a := ce.Agent
-			e := &entry{at: ce.At, failed: ce.Failed, agent: Agent{
-				Kind: a.Kind, PID: ce.PID, StartMS: ce.Start, Headless: a.Headless,
-				SessionID: a.SessionID, Title: a.Title, Status: a.Status, Version: a.Version,
-				Model: a.Model, Cwd: a.Cwd, Ref: a.Ref,
-			}}
-			for _, l := range ce.Layers {
-				e.layers = append(e.layers, Layer{Kind: l.Kind, PID: l.PID, StartMS: l.Start, Ctx: l.Ctx})
-			}
-			cache[procKey{ce.PID, ce.Start}] = e
+			ce.Agent.PID, ce.Agent.StartMS = ce.PID, ce.Start
+			cache[procKey{ce.PID, ce.Start}] = &entry{at: ce.At, agent: ce.Agent, layers: ce.Layers}
 		}
 		return nil
 	}()

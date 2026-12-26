@@ -10,14 +10,11 @@ import (
 	"io"
 	"io/fs"
 	"path"
-	"slices"
 	"strings"
-	"time"
 )
 
 const (
 	geminiMaxDirs   = 200
-	geminiMaxCands  = 8
 	geminiScanLines = 200
 	geminiFileMax   = 4 << 20
 )
@@ -75,32 +72,18 @@ func (g *Gemini) Detail(ctx context.Context, a Agent) Agent {
 	if a.StartMS <= 0 || a.Cwd == "" {
 		return a
 	}
-	start := time.UnixMilli(a.StartMS)
-	var cands []candidate
+	var dirs []string
 	for _, dir := range g.projectDirs(ctx, a.Cwd) {
-		chats := path.Join(dir, "chats")
-		ents, err := fs.ReadDir(g.home, chats)
-		if err != nil {
-			continue
-		}
-		for _, e := range ents {
-			name := e.Name()
-			if e.IsDir() || !strings.HasPrefix(name, "session-") {
-				continue
-			}
-			if info, err := e.Info(); err == nil && !info.ModTime().Before(start) {
-				cands = append(cands, candidate{path.Join(chats, name), info.ModTime()})
-			}
-		}
+		dirs = append(dirs, path.Join(dir, "chats"))
 	}
-	slices.SortFunc(cands, func(x, y candidate) int { return y.mtime.Compare(x.mtime) })
-	for _, c := range cands[:min(len(cands), geminiMaxCands)] {
-		if id, title, ok := g.read(c.path); ok {
+	isSession := func(name string) bool { return strings.HasPrefix(name, "session-") }
+	for _, file := range newestSince(ctx, g.home, dirs, a.StartMS, isSession) {
+		if id, title, ok := g.read(file); ok {
 			a.SessionID = id
 			if a.Title == "" {
 				a.Title = title
 			}
-			a.Ref = c.path
+			a.Ref = file
 			return a
 		}
 	}

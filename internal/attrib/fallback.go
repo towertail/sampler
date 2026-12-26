@@ -5,7 +5,7 @@ import (
 	"runtime"
 )
 
-// Kinds of the fallback drivers.
+// Kinds of the fallback layers. The engine adds the detached layer.
 const (
 	KindShell    = "shell"
 	KindDetached = "detached"
@@ -45,20 +45,3 @@ func (shell) Match(p Proc, _ Env) (Layer, bool) {
 }
 
 func (shell) Detail(_ context.Context, l Layer) Layer { return l }
-
-type detached struct{}
-
-// NewDetached returns the driver for an agent that has no other driver.
-// It has rank 0. The engine drops it when a layer with a higher rank exists.
-func NewDetached() DriverProfile { return detached{} }
-
-func (detached) Kind() string      { return KindDetached }
-func (detached) Rank() int         { return 0 }
-func (detached) EnvKeys() []string { return nil }
-
-// Match accepts a process that init started, or init itself.
-func (detached) Match(p Proc, _ Env) (Layer, bool) {
-	return Layer{Kind: KindDetached}, p.PPID <= 1
-}
-
-func (detached) Detail(_ context.Context, l Layer) Layer { return l }
