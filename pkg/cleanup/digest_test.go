@@ -6,21 +6,63 @@ import (
 	"encoding/json"
 	"flag"
 	"os"
+	"reflect"
 	"testing"
 
 	"github.com/towertail/sampler/pkg/schema"
 )
 
-var update = flag.Bool("update", false, "write testdata/cleanup-digest-v1.json")
+var update = flag.Bool("update", false, "write the vectors files in testdata")
 
-const vectorsPath = "../../testdata/cleanup-digest-v1.json"
+// vectorFile is a shared test vectors file. The Mac and web tests read a
+// copy of it.
+type vectorFile[V any] struct {
+	Version int    `json:"version"`
+	Form    string `json:"form"`
+	Vectors []V    `json:"vectors"`
+}
 
-// vectorFile is the shared test vectors file. The Mac and web tests
-// read a copy of it.
-type vectorFile struct {
-	Version int      `json:"version"`
-	Form    string   `json:"form"`
-	Vectors []vector `json:"vectors"`
+// checkVectors computes each vector of the file again and compares it.
+// With -update it writes the file from the inputs first.
+func checkVectors[V any](t *testing.T, path, form string, inputs []V, compute func(*V)) {
+	t.Helper()
+	if *update {
+		f := vectorFile[V]{Version: 1, Form: form}
+		for _, v := range inputs {
+			compute(&v)
+			f.Vectors = append(f.Vectors, v)
+		}
+		var buf bytes.Buffer
+		enc := json.NewEncoder(&buf)
+		enc.SetEscapeHTML(false)
+		enc.SetIndent("", "  ")
+		if err := enc.Encode(f); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.WriteFile(path, buf.Bytes(), 0o644); err != nil {
+			t.Fatal(err)
+		}
+	}
+	raw, err := os.ReadFile(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var f vectorFile[V]
+	dec := json.NewDecoder(bytes.NewReader(raw))
+	dec.DisallowUnknownFields()
+	if err := dec.Decode(&f); err != nil {
+		t.Fatal(err)
+	}
+	if f.Version != 1 || len(f.Vectors) != len(inputs) {
+		t.Fatalf("version %d, %d vectors; run go test ./pkg/cleanup -update", f.Version, len(f.Vectors))
+	}
+	for _, want := range f.Vectors {
+		got := want
+		compute(&got)
+		if !reflect.DeepEqual(got, want) {
+			t.Errorf("got %+v, want %+v", got, want)
+		}
+	}
 }
 
 type vector struct {
@@ -70,48 +112,10 @@ func (v *vector) compute() {
 }
 
 func TestPlanDigestVectors(t *testing.T) {
-	if *update {
-		f := vectorFile{
-			Version: 1,
-			Form: "SHA-256 over netstrings (<decimal UTF-8 byte length>:<bytes>,). Plan: tag towertail-cleanup-plan-v1, node_id, job_id (lowercase UUID text), item count, " +
-				"then each item sorted by id (byte order): id, action, path, glob, bytes, fp.dev, fp.ino, fp.kind, fp.size, fp.mtime, param count, then name and value of each param sorted by name. " +
-				"Numbers are decimal text, with - for a negative value. A missing glob or params is empty or 0.",
-		}
-		for _, v := range vectorInputs() {
-			v.compute()
-			f.Vectors = append(f.Vectors, v)
-		}
-		var buf bytes.Buffer
-		enc := json.NewEncoder(&buf)
-		enc.SetEscapeHTML(false)
-		enc.SetIndent("", "  ")
-		if err := enc.Encode(f); err != nil {
-			t.Fatal(err)
-		}
-		if err := os.WriteFile(vectorsPath, buf.Bytes(), 0o644); err != nil {
-			t.Fatal(err)
-		}
-	}
-	raw, err := os.ReadFile(vectorsPath)
-	if err != nil {
-		t.Fatal(err)
-	}
-	var f vectorFile
-	dec := json.NewDecoder(bytes.NewReader(raw))
-	dec.DisallowUnknownFields()
-	if err := dec.Decode(&f); err != nil {
-		t.Fatal(err)
-	}
-	if f.Version != 1 || len(f.Vectors) != len(vectorInputs()) {
-		t.Fatalf("version %d, %d vectors; run go test ./pkg/cleanup -update", f.Version, len(f.Vectors))
-	}
-	for _, want := range f.Vectors {
-		got := want
-		got.compute()
-		if got.CanonicalHex != want.CanonicalHex || got.Digest != want.Digest {
-			t.Errorf("%s: digest %s, want %s", want.Name, got.Digest, want.Digest)
-		}
-	}
+	form := "SHA-256 over netstrings (<decimal UTF-8 byte length>:<bytes>,). Plan: tag towertail-cleanup-plan-v1, node_id, job_id (lowercase UUID text), item count, " +
+		"then each item sorted by id (byte order): id, action, path, glob, bytes, fp.dev, fp.ino, fp.kind, fp.size, fp.mtime, param count, then name and value of each param sorted by name. " +
+		"Numbers are decimal text, with - for a negative value. A missing glob or params is empty or 0."
+	checkVectors(t, "../../testdata/cleanup-digest-v1.json", form, vectorInputs(), (*vector).compute)
 }
 
 func TestPlanDigestOrderFree(t *testing.T) {

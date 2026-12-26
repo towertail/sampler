@@ -1,32 +1,28 @@
 package cleanup
 
 import (
-	"bytes"
 	"encoding/hex"
-	"encoding/json"
-	"os"
 	"testing"
 
 	"github.com/towertail/sampler/pkg/schema"
 )
 
-const orderVectorsPath = "../../testdata/cleanup-order-v1.json"
-
-type orderVectorFile struct {
-	Version int           `json:"version"`
-	Form    string        `json:"form"`
-	Vectors []orderVector `json:"vectors"`
-}
-
-type orderVector struct {
-	Name  string              `json:"name"`
-	Order schema.CleanupOrder `json:"order"`
+// orderVector is a vector of one signed order, a cleanup or a stop.
+type orderVector[O any] struct {
+	Name  string `json:"name"`
+	Order O      `json:"order"`
 	// CanonicalHex is the hex of the bytes that the hash is of.
 	CanonicalHex string `json:"canonical_hex"`
-	// Hash is the lowercase hex of OrderHash. The WebAuthn challenge is
+	// Hash is the lowercase hex of the order hash. The WebAuthn challenge is
 	// the 32 bytes, so clientDataJSON.challenge is their base64url.
 	Hash      string `json:"hash"`
 	Challenge string `json:"challenge"`
+}
+
+func (v *orderVector[O]) set(form []byte, hash [32]byte) {
+	v.CanonicalHex = hex.EncodeToString(form)
+	v.Hash = hex.EncodeToString(hash[:])
+	v.Challenge = b64url(hash[:])
 }
 
 func baseOrder() schema.CleanupOrder {
@@ -39,14 +35,14 @@ func baseOrder() schema.CleanupOrder {
 	}
 }
 
-func orderVectorInputs() []orderVector {
+func orderVectorInputs() []orderVector[schema.CleanupOrder] {
 	one := baseOrder()
 	one.Items = vectorInputs()[1].Items
 	mixed := baseOrder()
 	mixed.Items = vectorInputs()[2].Items
 	odd := baseOrder()
 	odd.Items = vectorInputs()[3].Items
-	return []orderVector{
+	return []orderVector[schema.CleanupOrder]{
 		{Name: "no items", Order: baseOrder()},
 		{Name: "one folder", Order: one},
 		{Name: "glob, tool with params, and items out of order", Order: mixed},
@@ -54,57 +50,14 @@ func orderVectorInputs() []orderVector {
 	}
 }
 
-func (v *orderVector) compute() {
-	var e Encoder
-	e.Order(v.Order)
-	v.CanonicalHex = hex.EncodeToString(e.Bytes())
-	h := OrderHash(v.Order)
-	v.Hash = hex.EncodeToString(h[:])
-	v.Challenge = b64url(h[:])
-}
-
 func TestOrderHashVectors(t *testing.T) {
-	if *update {
-		f := orderVectorFile{
-			Version: 1,
-			Form: "SHA-256 over netstrings, as in cleanup-digest-v1.json. Order: tag towertail-cleanup-order-v1, v, id, plan_id, node_id, machine_id, issued_ts, expires_ts, nonce, plan_digest, item count, " +
-				"then each item sorted by id (byte order) in the item form of cleanup-digest-v1.json. The WebAuthn challenge is the 32 hash bytes; clientDataJSON.challenge is their base64url with no padding.",
-		}
-		for _, v := range orderVectorInputs() {
-			v.compute()
-			f.Vectors = append(f.Vectors, v)
-		}
-		var buf bytes.Buffer
-		enc := json.NewEncoder(&buf)
-		enc.SetEscapeHTML(false)
-		enc.SetIndent("", "  ")
-		if err := enc.Encode(f); err != nil {
-			t.Fatal(err)
-		}
-		if err := os.WriteFile(orderVectorsPath, buf.Bytes(), 0o644); err != nil {
-			t.Fatal(err)
-		}
-	}
-	raw, err := os.ReadFile(orderVectorsPath)
-	if err != nil {
-		t.Fatal(err)
-	}
-	var f orderVectorFile
-	dec := json.NewDecoder(bytes.NewReader(raw))
-	dec.DisallowUnknownFields()
-	if err := dec.Decode(&f); err != nil {
-		t.Fatal(err)
-	}
-	if f.Version != 1 || len(f.Vectors) != len(orderVectorInputs()) {
-		t.Fatalf("version %d, %d vectors; run go test ./pkg/cleanup -update", f.Version, len(f.Vectors))
-	}
-	for _, want := range f.Vectors {
-		got := want
-		got.compute()
-		if got.CanonicalHex != want.CanonicalHex || got.Hash != want.Hash || got.Challenge != want.Challenge {
-			t.Errorf("%s: hash %s, want %s", want.Name, got.Hash, want.Hash)
-		}
-	}
+	form := "SHA-256 over netstrings, as in cleanup-digest-v1.json. Order: tag towertail-cleanup-order-v1, v, id, plan_id, node_id, machine_id, issued_ts, expires_ts, nonce, plan_digest, item count, " +
+		"then each item sorted by id (byte order) in the item form of cleanup-digest-v1.json. The WebAuthn challenge is the 32 hash bytes; clientDataJSON.challenge is their base64url with no padding."
+	checkVectors(t, "../../testdata/cleanup-order-v1.json", form, orderVectorInputs(), func(v *orderVector[schema.CleanupOrder]) {
+		var e Encoder
+		e.Order(v.Order)
+		v.set(e.Bytes(), OrderHash(v.Order))
+	})
 }
 
 func TestOrderHashChangesOnField(t *testing.T) {

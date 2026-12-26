@@ -1,33 +1,12 @@
 package cleanup
 
 import (
-	"bytes"
-	"encoding/hex"
-	"encoding/json"
 	"errors"
-	"os"
 	"testing"
 
 	"github.com/towertail/sampler/pkg/cleanup/cleanuptest"
 	"github.com/towertail/sampler/pkg/schema"
 )
-
-const stopVectorsPath = "../../testdata/stop-order-v1.json"
-
-type stopVectorFile struct {
-	Version int          `json:"version"`
-	Form    string       `json:"form"`
-	Vectors []stopVector `json:"vectors"`
-}
-
-type stopVector struct {
-	Name  string           `json:"name"`
-	Order schema.StopOrder `json:"order"`
-	// CanonicalHex is the hex of the bytes that the hash is of.
-	CanonicalHex string `json:"canonical_hex"`
-	Hash         string `json:"hash"`
-	Challenge    string `json:"challenge"`
-}
 
 func baseStop() schema.StopOrder {
 	return schema.StopOrder{
@@ -37,69 +16,26 @@ func baseStop() schema.StopOrder {
 	}
 }
 
-func stopVectorInputs() []stopVector {
+func stopVectorInputs() []orderVector[schema.StopOrder] {
 	tree := baseStop()
 	tree.Tree = true
 	odd := baseStop()
 	odd.PID, odd.MachineID, odd.StartTS = 2147483647, "a,b:c\n“ünï”", "2026-12-31T23:59:59.999Z"
-	return []stopVector{
+	return []orderVector[schema.StopOrder]{
 		{Name: "one process", Order: baseStop()},
 		{Name: "a tree", Order: tree},
 		{Name: "largest pid, and separators, newline and UTF-8", Order: odd},
 	}
 }
 
-func (v *stopVector) compute() {
-	var e Encoder
-	e.Stop(v.Order)
-	v.CanonicalHex = hex.EncodeToString(e.Bytes())
-	h := StopHash(v.Order)
-	v.Hash = hex.EncodeToString(h[:])
-	v.Challenge = b64url(h[:])
-}
-
 func TestStopHashVectors(t *testing.T) {
-	if *update {
-		f := stopVectorFile{
-			Version: 1,
-			Form: "SHA-256 over netstrings, as in cleanup-digest-v1.json. Order: tag towertail-stop-order-v1, v, id, node_id, machine_id, pid, start_ts, tree (1 or 0), " +
-				"issued_ts, expires_ts, nonce. The WebAuthn challenge is the 32 hash bytes; clientDataJSON.challenge is their base64url with no padding.",
-		}
-		for _, v := range stopVectorInputs() {
-			v.compute()
-			f.Vectors = append(f.Vectors, v)
-		}
-		var buf bytes.Buffer
-		enc := json.NewEncoder(&buf)
-		enc.SetEscapeHTML(false)
-		enc.SetIndent("", "  ")
-		if err := enc.Encode(f); err != nil {
-			t.Fatal(err)
-		}
-		if err := os.WriteFile(stopVectorsPath, buf.Bytes(), 0o644); err != nil {
-			t.Fatal(err)
-		}
-	}
-	raw, err := os.ReadFile(stopVectorsPath)
-	if err != nil {
-		t.Fatal(err)
-	}
-	var f stopVectorFile
-	dec := json.NewDecoder(bytes.NewReader(raw))
-	dec.DisallowUnknownFields()
-	if err := dec.Decode(&f); err != nil {
-		t.Fatal(err)
-	}
-	if f.Version != 1 || len(f.Vectors) != len(stopVectorInputs()) {
-		t.Fatalf("version %d, %d vectors; run go test ./pkg/cleanup -update", f.Version, len(f.Vectors))
-	}
-	for _, want := range f.Vectors {
-		got := want
-		got.compute()
-		if got.CanonicalHex != want.CanonicalHex || got.Hash != want.Hash || got.Challenge != want.Challenge {
-			t.Errorf("%s: hash %s, want %s", want.Name, got.Hash, want.Hash)
-		}
-	}
+	form := "SHA-256 over netstrings, as in cleanup-digest-v1.json. Order: tag towertail-stop-order-v1, v, id, node_id, machine_id, pid, start_ts, tree (1 or 0), " +
+		"issued_ts, expires_ts, nonce. The WebAuthn challenge is the 32 hash bytes; clientDataJSON.challenge is their base64url with no padding."
+	checkVectors(t, "../../testdata/stop-order-v1.json", form, stopVectorInputs(), func(v *orderVector[schema.StopOrder]) {
+		var e Encoder
+		e.Stop(v.Order)
+		v.set(e.Bytes(), StopHash(v.Order))
+	})
 }
 
 func TestStopHashChangesOnField(t *testing.T) {
@@ -125,18 +61,9 @@ func TestStopHashChangesOnField(t *testing.T) {
 	}
 }
 
-func testKey(t *testing.T) (*cleanuptest.Authenticator, Key) {
-	t.Helper()
-	a := cleanuptest.New("towertail.com", "https://app.towertail.com")
-	k, err := ParseKey("test", a.CredID, a.SPKI(), a.RPID, []string{a.Origin})
-	if err != nil {
-		t.Fatal(err)
-	}
-	return a, k
-}
-
 func TestVerifyStop(t *testing.T) {
-	a, k := testKey(t)
+	a := cleanuptest.New(rpID, origin)
+	k := keyOf(t, a)
 	o := baseStop()
 	hash := StopHash(o)
 	other := o
@@ -165,7 +92,8 @@ func TestVerifyStop(t *testing.T) {
 
 // A signature for one kind of order never passes as the other.
 func TestVerifyStopRejectsCleanupSignature(t *testing.T) {
-	a, k := testKey(t)
+	a := cleanuptest.New(rpID, origin)
+	k := keyOf(t, a)
 	hash := OrderHash(baseOrder())
 	if _, err := VerifyStop(baseStop(), a.Sign(hash[:]), []Key{k}); !errors.Is(err, ErrChallenge) {
 		t.Errorf("err = %v, want ErrChallenge", err)
@@ -173,7 +101,8 @@ func TestVerifyStopRejectsCleanupSignature(t *testing.T) {
 }
 
 func TestVerifyOrderRejectsStopSignature(t *testing.T) {
-	a, k := testKey(t)
+	a := cleanuptest.New(rpID, origin)
+	k := keyOf(t, a)
 	hash := StopHash(baseStop())
 	if _, err := VerifyOrder(baseOrder(), []schema.CleanupApproval{a.Sign(hash[:])}, []Key{k}, 1); !errors.Is(err, ErrChallenge) {
 		t.Errorf("err = %v, want ErrChallenge", err)
