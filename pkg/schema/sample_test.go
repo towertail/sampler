@@ -8,10 +8,12 @@ import (
 )
 
 func TestSampleJSONOmit(t *testing.T) {
-	zero := 0
+	zero, zero64, zeroF := 0, int64(0), 0.0
 	base := Sample{V: 1, TS: FormatTS(time.Now()), Errors: []string{}}
 	withHost := base
 	withHost.Host = HostInfo{MachineID: "abc-123"}
+	withAgents := base
+	withAgents.Agents = &AgentList{Items: []AgentItem{}}
 	tests := []struct {
 		name   string
 		v      any
@@ -35,6 +37,12 @@ func TestSampleJSONOmit(t *testing.T) {
 		{"crashes empty", CrashInfo{}, []string{`"panics_7d":0`}, []string{`"panics"`, `"error"`}},
 		{"panic optional", PanicReport{TS: "t", Message: "m"}, nil, []string{"kext", "uptime_s", "os_version", "incident", "file"}},
 		{"runtime socket empty", DockerRuntime{Name: RuntimeOther, State: RuntimeUnknown}, []string{`"answers":false`}, []string{`"socket"`}},
+		{"proc empty", ProcSample{PID: 1, Name: "x"}, nil, []string{`"cwd"`, `"repo"`, `"parent"`, `"read_bps"`, `"write_bps"`, "gpu_pct", "agent_pid"}},
+		{"proc set", ProcSample{PID: 1, Cwd: "/a", Repo: "/a", Parent: "p", ReadBps: &zero64, WriteBps: &zero64, GPUPct: &zeroF, AgentPID: 62092},
+			[]string{`"cwd":"/a"`, `"repo":"/a"`, `"parent":"p"`, `"read_bps":0`, `"write_bps":0`, `"gpu_pct":0`, `"agent_pid":62092`}, nil},
+		{"agents nil", base, nil, []string{`"agents"`}},
+		{"agents set", withAgents, []string{`"agents"`}, nil},
+		{"agent item empty", AgentItem{}, []string{`"headless":false`}, []string{`"parent_pid"`, `"session"`, `"drivers"`, `"cwd"`, `"repo"`, `"top"`}},
 		{"mem_pressure_pct zero", HealthInfo{MemPressurePct: &zero}, []string{`"mem_pressure_pct":0`}, nil},
 	}
 	for _, tt := range tests {
@@ -72,63 +80,5 @@ func TestFormatTSIsUTCWithMillis(t *testing.T) {
 	got = FormatTS(tm2)
 	if got != "2026-04-20T19:42:07.103Z" {
 		t.Errorf("FormatTS non-UTC = %q", got)
-	}
-}
-
-func TestProcSampleFolderKeysOmitWhenEmpty(t *testing.T) {
-	b, err := json.Marshal(ProcSample{PID: 1, Name: "x"})
-	if err != nil {
-		t.Fatal(err)
-	}
-	for _, k := range []string{"cwd", "repo", "parent", "read_bps", "write_bps"} {
-		if strings.Contains(string(b), `"`+k+`"`) {
-			t.Errorf("empty sample has key %q: %s", k, b)
-		}
-	}
-	zero := int64(0)
-	b, err = json.Marshal(ProcSample{PID: 1, Cwd: "/a", Repo: "/a", Parent: "p", ReadBps: &zero, WriteBps: &zero})
-	if err != nil {
-		t.Fatal(err)
-	}
-	for _, k := range []string{`"cwd":"/a"`, `"repo":"/a"`, `"parent":"p"`, `"read_bps":0`, `"write_bps":0`} {
-		if !strings.Contains(string(b), k) {
-			t.Errorf("sample misses %s: %s", k, b)
-		}
-	}
-}
-
-func TestProcSampleGPUPctOmit(t *testing.T) {
-	b, _ := json.Marshal(ProcSample{PID: 1, Name: "x"})
-	if strings.Contains(string(b), "gpu_pct") {
-		t.Errorf("nil GPUPct has a key: %s", b)
-	}
-	zero := 0.0
-	b, _ = json.Marshal(ProcSample{PID: 1, Name: "x", GPUPct: &zero})
-	if !strings.Contains(string(b), `"gpu_pct":0`) {
-		t.Errorf("zero GPUPct has no key: %s", b)
-	}
-}
-
-func TestProcSampleAgentPIDOmit(t *testing.T) {
-	b, _ := json.Marshal(ProcSample{PID: 1, Name: "x"})
-	if strings.Contains(string(b), "agent_pid") {
-		t.Errorf("zero agent_pid is in the output: %s", b)
-	}
-	b, _ = json.Marshal(ProcSample{PID: 1, Name: "x", AgentPID: 62092})
-	if !strings.Contains(string(b), `"agent_pid":62092`) {
-		t.Errorf("agent_pid is missing: %s", b)
-	}
-}
-
-func TestSampleAgentsOmit(t *testing.T) {
-	s := Sample{V: 1, Errors: []string{}}
-	b, _ := json.Marshal(s)
-	if strings.Contains(string(b), `"agents"`) {
-		t.Errorf("nil Agents gives the key: %s", b)
-	}
-	s.Agents = &AgentList{Items: []AgentItem{}}
-	b, _ = json.Marshal(s)
-	if !strings.Contains(string(b), `"agents"`) {
-		t.Errorf("Agents key is missing: %s", b)
 	}
 }
