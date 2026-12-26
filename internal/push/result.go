@@ -17,7 +17,8 @@ const (
 	resultRetries = 3
 )
 
-// resultClient sends the result of a job to the server.
+// resultClient sends the lines and the result of a job to the server. All
+// job runners share one.
 type resultClient struct {
 	endpoint, token string
 	client          *http.Client
@@ -69,12 +70,10 @@ func (c *resultClient) put(ctx context.Context, path string, body []byte) error 
 
 // putOnce sends the body one time. It returns true when a retry can help.
 func (c *resultClient) putOnce(ctx context.Context, path string, body []byte) (bool, error) {
-	req, err := http.NewRequestWithContext(ctx, http.MethodPut, joinURL(c.endpoint, path), bytes.NewReader(body))
+	req, err := c.request(ctx, http.MethodPut, path, body)
 	if err != nil {
 		return false, err
 	}
-	req.Header.Set("Authorization", "Bearer "+c.token)
-	req.Header.Set("Content-Type", "application/json")
 	req.Header.Set("Content-Encoding", "gzip")
 	resp, err := c.client.Do(req)
 	if err != nil {
@@ -89,4 +88,15 @@ func (c *resultClient) putOnce(ctx context.Context, path string, body []byte) (b
 	default:
 		return false, fmt.Errorf("result: server %d", resp.StatusCode)
 	}
+}
+
+// request makes a request with a JSON body and the sampler token.
+func (c *resultClient) request(ctx context.Context, method, path string, body []byte) (*http.Request, error) {
+	req, err := http.NewRequestWithContext(ctx, method, joinURL(c.endpoint, path), bytes.NewReader(body))
+	if err != nil {
+		return nil, err
+	}
+	req.Header.Set("Authorization", "Bearer "+c.token)
+	req.Header.Set("Content-Type", "application/json")
+	return req, nil
 }

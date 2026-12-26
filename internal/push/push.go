@@ -217,15 +217,20 @@ type pusher struct {
 
 func newPusher(cfg Config, stderr io.Writer) *pusher {
 	client := httpClient(cfg.Insecure)
+	results := newResultClient(cfg, client, stderr)
+	stop := cfg.Stop
+	if stop == nil {
+		stop = refuseStop
+	}
 	return &pusher{
 		cfg:      cfg,
 		client:   client,
 		ring:     newRing(cfg.Buffer),
-		scans:    NewScanRunner(cfg, client, ExecScanStarter(stderr), stderr),
-		details:  NewDetailRunner(cfg, client, stderr),
-		cleanups: NewCleanupRunner(cfg, client, stderr),
-		policy:   &policySender{fn: cfg.CleanupPolicy, results: newResultClient(cfg, client, stderr)},
-		stops:    NewStopRunner(cfg, client, stderr),
+		scans:    &ScanRunner{allow: cfg.AllowDiskScan, indexDir: cfg.ScanIndexDir, start: ExecScanStarter(stderr), results: results},
+		details:  &DetailRunner{fn: cfg.AgentDetail, results: results},
+		cleanups: &CleanupRunner{fn: cfg.Cleanup, results: results},
+		policy:   &policySender{fn: cfg.CleanupPolicy, results: results},
+		stops:    &StopRunner{fn: stop, results: results},
 		stderr:   stderr,
 		now:      time.Now,
 

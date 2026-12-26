@@ -5,8 +5,6 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
-	"io"
-	"net/http"
 	"net/url"
 	"sync"
 	"time"
@@ -23,20 +21,10 @@ type StopFn func(ctx context.Context, p schema.SignedStopPayload) schema.StopRep
 type StopRunner struct {
 	fn      StopFn
 	results *resultClient
-	stderr  io.Writer
 	wg      sync.WaitGroup
 }
 
-// NewStopRunner returns a runner for cfg.Stop. With nil it refuses each
-// stop with stop_off.
-func NewStopRunner(cfg Config, client *http.Client, stderr io.Writer) *StopRunner {
-	fn := cfg.Stop
-	if fn == nil {
-		fn = refuseStop
-	}
-	return &StopRunner{fn: fn, results: newResultClient(cfg, client, stderr), stderr: stderr}
-}
-
+// refuseStop is the StopFn of a host with no Config.Stop.
 func refuseStop(_ context.Context, p schema.SignedStopPayload) schema.StopReport {
 	return schema.StopReport{
 		V: schema.StopOrderVersion, OrderID: p.Order.ID, State: schema.StopRefused, Code: schema.StopOff,
@@ -63,7 +51,7 @@ func (r *StopRunner) Handle(ctx context.Context, msg schema.ControlNextResponse)
 			err = r.results.put(context.WithoutCancel(ctx), "/v1/stop-orders/"+url.PathEscape(rep.OrderID)+"/report", body)
 		}
 		if err != nil {
-			fmt.Fprintf(r.stderr, "push: signed_stop %q: %v\n", p.Order.ID, err)
+			fmt.Fprintf(r.results.stderr, "push: signed_stop %q: %v\n", p.Order.ID, err)
 		}
 	}()
 	return nil

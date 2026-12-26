@@ -5,8 +5,6 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
-	"io"
-	"net/http"
 	"net/url"
 	"sync"
 	"time"
@@ -28,25 +26,14 @@ const detailTimeout = 10 * time.Second
 type AgentDetailFn func(ctx context.Context, pid int32, startTS string) (schema.AgentDetail, error)
 
 // DetailRunner runs agent_detail jobs, one at a time, and sends the
-// results to the server.
+// results to the server. It refuses all jobs when fn is nil.
 type DetailRunner struct {
 	fn      AgentDetailFn
 	results *resultClient
-	stderr  io.Writer
 
-	mu      sync.Mutex
-	running bool
-	wg      sync.WaitGroup
-}
-
-// NewDetailRunner returns a runner for the server in cfg. It refuses all
-// jobs when cfg.AgentDetail is nil.
-func NewDetailRunner(cfg Config, client *http.Client, stderr io.Writer) *DetailRunner {
-	return &DetailRunner{
-		fn:      cfg.AgentDetail,
-		results: newResultClient(cfg, client, stderr),
-		stderr:  stderr,
-	}
+	// busy is locked while a job runs.
+	busy sync.Mutex
+	wg   sync.WaitGroup
 }
 
 // Handle starts the job of an agent_detail message in a new goroutine and
@@ -62,13 +49,13 @@ func (r *DetailRunner) Handle(ctx context.Context, msg schema.ControlNextRespons
 	if r.fn == nil {
 		return r.putError(ctx, job.JobID, msgDetailOff)
 	}
-	if !r.acquire() {
+	if !r.busy.TryLock() {
 		return r.putError(ctx, job.JobID, msgDetailBusy)
 	}
 	r.wg.Add(1)
 	go func() {
 		defer r.wg.Done()
-		defer r.release()
+		defer r.busy.Unlock()
 		r.run(ctx, job)
 	}()
 	return nil
@@ -76,22 +63,6 @@ func (r *DetailRunner) Handle(ctx context.Context, msg schema.ControlNextRespons
 
 // Wait blocks until the running job ends.
 func (r *DetailRunner) Wait() { r.wg.Wait() }
-
-func (r *DetailRunner) acquire() bool {
-	r.mu.Lock()
-	defer r.mu.Unlock()
-	if r.running {
-		return false
-	}
-	r.running = true
-	return true
-}
-
-func (r *DetailRunner) release() {
-	r.mu.Lock()
-	defer r.mu.Unlock()
-	r.running = false
-}
 
 func (r *DetailRunner) run(ctx context.Context, job schema.AgentDetailPayload) {
 	fctx, cancel := context.WithTimeout(ctx, detailTimeout)
@@ -112,9 +83,7 @@ func (r *DetailRunner) run(ctx context.Context, job schema.AgentDetailPayload) {
 }
 
 func (r *DetailRunner) putError(ctx context.Context, jobID, message string) error {
-	body, err := json.Marshal(struct {
-		Error string `json:"error"`
-	}{message})
+	body, err := json.Marshal(map[string]string{"error": message})
 	if err != nil {
 		return err
 	}
@@ -127,6 +96,6 @@ func (r *DetailRunner) put(ctx context.Context, jobID string, body []byte) error
 
 func (r *DetailRunner) logErr(jobID string, err error) {
 	if err != nil {
-		fmt.Fprintf(r.stderr, "push: agent detail %s: %v\n", jobID, err)
+		fmt.Fprintf(r.results.stderr, "push: agent detail %s: %v\n", jobID, err)
 	}
 }

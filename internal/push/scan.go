@@ -2,7 +2,6 @@ package push
 
 import (
 	"bufio"
-	"bytes"
 	"context"
 	"encoding/json"
 	"errors"
@@ -105,35 +104,16 @@ func (j scanJob) args(indexDir string) []string {
 }
 
 // ScanRunner runs disk_scan jobs, one at a time, and sends their lines
-// to the server.
+// to the server. It refuses all jobs when allow is false.
 type ScanRunner struct {
-	endpoint string
-	token    string
 	allow    bool
 	indexDir string
-	client   *http.Client
 	start    ScanStarter
-	stderr   io.Writer
 	results  *resultClient
 
-	mu      sync.Mutex
-	running bool
-	wg      sync.WaitGroup
-}
-
-// NewScanRunner returns a runner for the server in cfg. It refuses all
-// jobs when cfg.AllowDiskScan is false.
-func NewScanRunner(cfg Config, client *http.Client, start ScanStarter, stderr io.Writer) *ScanRunner {
-	return &ScanRunner{
-		endpoint: cfg.Endpoint,
-		token:    cfg.Token,
-		allow:    cfg.AllowDiskScan,
-		indexDir: cfg.ScanIndexDir,
-		client:   client,
-		start:    start,
-		stderr:   stderr,
-		results:  newResultClient(cfg, client, stderr),
-	}
+	// busy is locked while a scan runs.
+	busy sync.Mutex
+	wg   sync.WaitGroup
 }
 
 // Handle starts the scan of a disk_scan message in a new goroutine and
@@ -149,13 +129,13 @@ func (r *ScanRunner) Handle(ctx context.Context, msg schema.ControlNextResponse)
 	if !r.allow {
 		return r.postError(ctx, job.JobID, msgDiskScanOff)
 	}
-	if !r.acquire() {
+	if !r.busy.TryLock() {
 		return r.postError(ctx, job.JobID, msgScanBusy)
 	}
 	r.wg.Add(1)
 	go func() {
 		defer r.wg.Done()
-		defer r.release()
+		defer r.busy.Unlock()
 		r.run(ctx, job)
 	}()
 	return nil
@@ -163,22 +143,6 @@ func (r *ScanRunner) Handle(ctx context.Context, msg schema.ControlNextResponse)
 
 // Wait blocks until the running scan ends.
 func (r *ScanRunner) Wait() { r.wg.Wait() }
-
-func (r *ScanRunner) acquire() bool {
-	r.mu.Lock()
-	defer r.mu.Unlock()
-	if r.running {
-		return false
-	}
-	r.running = true
-	return true
-}
-
-func (r *ScanRunner) release() {
-	r.mu.Lock()
-	defer r.mu.Unlock()
-	r.running = false
-}
 
 // run reads the lines of one scan and sends them. Each path ends the
 // job with an error, cancelled or result line, if the server is there.
@@ -223,7 +187,7 @@ func (r *ScanRunner) run(ctx context.Context, job scanJob) {
 			r.logErr(job.JobID, err)
 		case schema.ScanLineResult:
 			final = true
-			if err := r.putResult(ctx, job.JobID, line); err != nil {
+			if err := r.results.put(ctx, scanPath(job.JobID, "/result"), line); err != nil {
 				r.logErr(job.JobID, err)
 				r.logErr(job.JobID, r.postError(ctx, job.JobID, "upload the result: "+err.Error()))
 			}
@@ -262,12 +226,11 @@ func (r *ScanRunner) postError(ctx context.Context, jobID, message string) error
 // when the server wants the scan to stop. A 403 or 404 also stops the
 // scan, because the job is not there for this node.
 func (r *ScanRunner) postLine(ctx context.Context, jobID string, line []byte) (bool, error) {
-	req, err := r.request(ctx, http.MethodPost, jobID, "/progress", line)
+	req, err := r.results.request(ctx, http.MethodPost, scanPath(jobID, "/progress"), line)
 	if err != nil {
 		return false, err
 	}
-	req.Header.Set("Content-Type", "application/json")
-	resp, err := r.client.Do(req)
+	resp, err := r.results.client.Do(req)
 	if err != nil {
 		return false, err
 	}
@@ -285,23 +248,12 @@ func (r *ScanRunner) postLine(ctx context.Context, jobID string, line []byte) (b
 	return body.Cancel, nil
 }
 
-// putResult sends the result line of a job.
-func (r *ScanRunner) putResult(ctx context.Context, jobID string, line []byte) error {
-	return r.results.put(ctx, "/v1/disk-scans/"+url.PathEscape(jobID)+"/result", line)
-}
-
-func (r *ScanRunner) request(ctx context.Context, method, jobID, suffix string, body []byte) (*http.Request, error) {
-	u := joinURL(r.endpoint, "/v1/disk-scans/"+url.PathEscape(jobID)+suffix)
-	req, err := http.NewRequestWithContext(ctx, method, u, bytes.NewReader(body))
-	if err != nil {
-		return nil, err
-	}
-	req.Header.Set("Authorization", "Bearer "+r.token)
-	return req, nil
+func scanPath(jobID, suffix string) string {
+	return "/v1/disk-scans/" + url.PathEscape(jobID) + suffix
 }
 
 func (r *ScanRunner) logErr(jobID string, err error) {
 	if err != nil {
-		fmt.Fprintf(r.stderr, "push: disk scan %s: %v\n", jobID, err)
+		fmt.Fprintf(r.results.stderr, "push: disk scan %s: %v\n", jobID, err)
 	}
 }

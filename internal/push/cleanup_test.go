@@ -96,7 +96,6 @@ func newCleanupPusher(t *testing.T, url string, fn CleanupFn, pol PolicyFn) (*pu
 		Cleanup: fn, CleanupPolicy: pol,
 	}, stderr)
 	p.cleanups.results.backoff = time.Millisecond
-	p.policy.results.backoff = time.Millisecond
 	return p, stderr
 }
 

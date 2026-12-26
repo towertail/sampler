@@ -6,8 +6,6 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
-	"io"
-	"net/http"
 	"net/url"
 	"sync"
 	"time"
@@ -23,18 +21,12 @@ type CleanupFn func(ctx context.Context, p schema.DiskCleanupPayload) schema.Cle
 type PolicyFn func() schema.CleanupPolicyReport
 
 // CleanupRunner runs disk_cleanup orders in a goroutine and PUTs each
-// report. The CleanupFn refuses a second order while one runs (busy).
+// report. The CleanupFn refuses a second order while one runs (busy). With
+// a nil fn it refuses each order with cleanup_off.
 type CleanupRunner struct {
 	fn      CleanupFn
 	results *resultClient
-	stderr  io.Writer
 	wg      sync.WaitGroup
-}
-
-// NewCleanupRunner returns a runner for cfg.Cleanup. With nil it refuses
-// each order with cleanup_off.
-func NewCleanupRunner(cfg Config, client *http.Client, stderr io.Writer) *CleanupRunner {
-	return &CleanupRunner{fn: cfg.Cleanup, results: newResultClient(cfg, client, stderr), stderr: stderr}
 }
 
 // Handle starts the order of a disk_cleanup message and returns.
@@ -47,7 +39,7 @@ func (r *CleanupRunner) Handle(ctx context.Context, msg schema.ControlNextRespon
 		return errors.New("disk_cleanup: no order id")
 	}
 	if r.fn == nil {
-		fmt.Fprintf(r.stderr, "push: disk_cleanup %s: refused, cleanup is off on this host\n", p.Order.ID)
+		fmt.Fprintf(r.results.stderr, "push: disk_cleanup %s: refused, cleanup is off on this host\n", p.Order.ID)
 		return r.put(ctx, schema.CleanupReport{
 			V: schema.CleanupReportVersion, OrderID: p.Order.ID, State: schema.CleanupRefused, Code: schema.CleanupOff,
 			Reason:    "cleanup is off on this host: no cleanup.yaml when the sampler started",
@@ -59,7 +51,7 @@ func (r *CleanupRunner) Handle(ctx context.Context, msg schema.ControlNextRespon
 		defer r.wg.Done()
 		rep := r.fn(ctx, p)
 		if err := r.put(context.WithoutCancel(ctx), rep); err != nil {
-			fmt.Fprintf(r.stderr, "push: disk_cleanup %s: %v\n", p.Order.ID, err)
+			fmt.Fprintf(r.results.stderr, "push: disk_cleanup %s: %v\n", p.Order.ID, err)
 		}
 	}()
 	return nil
