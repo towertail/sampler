@@ -147,7 +147,7 @@ func (s *sampler) startNFS() {
 		return
 	}
 	s.stateHome = nfsStateHome()
-	if f, err := s.stateHome.LoadNFSState(); err == nil {
+	if f, err := os.Open(s.stateHome.NFSStatePath()); err == nil {
 		_ = s.nfs.Load(f, time.Now())
 		f.Close()
 	}
@@ -166,7 +166,7 @@ func (s *sampler) startPanics() {
 	o := tier.Options{Wait: panicsWait, Limit: panicsLimit}
 	if s.stream {
 		o.Every = panicsEvery
-	} else if f, err := s.stateHome.LoadPanicsCache(); err == nil {
+	} else if f, err := os.Open(s.stateHome.PanicsCachePath()); err == nil {
 		_ = s.panicSrc.Load(f)
 		f.Close()
 	}
@@ -202,9 +202,9 @@ func (s *sampler) close() {
 	s.nfsLog.Stop()
 	s.nfsWG.Wait()
 	if s.persist && s.nfs != nil {
-		_ = s.stateHome.SaveNFSState(s.nfs.Save)
+		_ = s.stateHome.Save(s.stateHome.NFSStatePath(), s.nfs.Save)
 		if s.panicSrc != nil {
-			_ = s.stateHome.SavePanicsCache(s.panicSrc.Save)
+			_ = s.stateHome.Save(s.stateHome.PanicsCachePath(), s.panicSrc.Save)
 		}
 	}
 }

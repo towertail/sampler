@@ -58,7 +58,7 @@ func newAgentState(async, persist bool) *agentState {
 	})
 	if persist {
 		s.home = agentsCacheHome()
-		if f, err := s.home.LoadAgentsCache(); err == nil {
+		if f, err := os.Open(s.home.AgentsCachePath()); err == nil {
 			_ = s.ag.LoadCache(f)
 			f.Close()
 		}
@@ -129,7 +129,7 @@ func (s *agentState) close() {
 		s.ag.Wait()
 		return
 	}
-	_ = s.home.SaveAgentsCache(s.ag.SaveCache)
+	_ = s.home.Save(s.home.AgentsCachePath(), s.ag.SaveCache)
 }
 
 // detail reads the chain, the tree and the agent of one process. The tree

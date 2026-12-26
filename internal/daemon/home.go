@@ -67,49 +67,20 @@ func (h Home) CleanupPairPath() string { return filepath.Join(h.Dir, "cleanup.pa
 // AgentsCachePath is the file of the one-shot AI session cache.
 func (h Home) AgentsCachePath() string { return filepath.Join(h.Dir, "agents-cache.json") }
 
-// LoadAgentsCache opens the AI session cache. It returns os.ErrNotExist
-// when no cache was saved.
-func (h Home) LoadAgentsCache() (io.ReadCloser, error) { return os.Open(h.AgentsCachePath()) }
-
-// SaveAgentsCache replaces the AI session cache with what write writes.
-func (h Home) SaveAgentsCache(write func(io.Writer) error) error {
-	var buf bytes.Buffer
-	if err := write(&buf); err != nil {
-		return err
-	}
-	return h.write(h.AgentsCachePath(), buf.Bytes())
-}
-
 // NFSStatePath is the file of the one-shot NFS activity state.
 func (h Home) NFSStatePath() string { return filepath.Join(h.Dir, "nfs.state.json") }
-
-// LoadNFSState opens the NFS activity state. It returns os.ErrNotExist
-// when no state was saved.
-func (h Home) LoadNFSState() (io.ReadCloser, error) { return os.Open(h.NFSStatePath()) }
-
-// SaveNFSState replaces the NFS activity state with what write writes.
-func (h Home) SaveNFSState(write func(io.Writer) error) error {
-	var buf bytes.Buffer
-	if err := write(&buf); err != nil {
-		return err
-	}
-	return h.write(h.NFSStatePath(), buf.Bytes())
-}
 
 // PanicsCachePath is the file of the one-shot panic report cache.
 func (h Home) PanicsCachePath() string { return filepath.Join(h.Dir, "panics-cache.json") }
 
-// LoadPanicsCache opens the panic report cache. It returns os.ErrNotExist
-// when no cache was saved.
-func (h Home) LoadPanicsCache() (io.ReadCloser, error) { return os.Open(h.PanicsCachePath()) }
-
-// SavePanicsCache replaces the panic report cache with what write writes.
-func (h Home) SavePanicsCache(write func(io.Writer) error) error {
+// Save replaces the file of h at path with what write writes. An error of
+// write keeps the old file.
+func (h Home) Save(path string, write func(io.Writer) error) error {
 	var buf bytes.Buffer
 	if err := write(&buf); err != nil {
 		return err
 	}
-	return h.write(h.PanicsCachePath(), buf.Bytes())
+	return h.write(path, buf.Bytes())
 }
 
 // StartConfig is the saved config of `start`. It holds no token.
@@ -157,20 +128,16 @@ func (h Home) LoadConfig() (StartConfig, error) {
 // SetBoot stores the reboot entry in the saved config. It does nothing
 // when no config was saved.
 func (h Home) SetBoot(mode string) error {
-	c, err := h.LoadConfig()
-	if errors.Is(err, os.ErrNotExist) {
-		return nil
-	}
-	if err != nil {
-		return err
-	}
-	c.Boot = mode
-	return h.SaveConfig(c)
+	return h.updateConfig(func(c *StartConfig) { c.Boot = mode })
 }
 
 // SetNoProcCwd stores the folder setting in the saved config. It does
 // nothing when no config was saved.
 func (h Home) SetNoProcCwd(off bool) error {
+	return h.updateConfig(func(c *StartConfig) { c.NoProcCwd = off })
+}
+
+func (h Home) updateConfig(change func(*StartConfig)) error {
 	c, err := h.LoadConfig()
 	if errors.Is(err, os.ErrNotExist) {
 		return nil
@@ -178,7 +145,7 @@ func (h Home) SetNoProcCwd(off bool) error {
 	if err != nil {
 		return err
 	}
-	c.NoProcCwd = off
+	change(&c)
 	return h.SaveConfig(c)
 }
 

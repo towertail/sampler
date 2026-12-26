@@ -232,28 +232,21 @@ func TestStampPrefixesTime(t *testing.T) {
 	}
 }
 
-func TestAgentsCacheWriteMode(t *testing.T) {
+func TestSaveMode(t *testing.T) {
 	h := newHome(t)
-	if _, err := h.LoadAgentsCache(); !errors.Is(err, os.ErrNotExist) {
-		t.Fatalf("empty home: %v", err)
-	}
-	err := h.SaveAgentsCache(func(w io.Writer) error {
+	path := h.AgentsCachePath()
+	err := h.Save(path, func(w io.Writer) error {
 		_, err := io.WriteString(w, `{"v":1}`)
 		return err
 	})
 	if err != nil {
 		t.Fatal(err)
 	}
-	assertMode(t, h.AgentsCachePath(), 0o600)
-	f, err := h.LoadAgentsCache()
-	if err != nil {
-		t.Fatal(err)
-	}
-	defer f.Close()
-	if b, _ := io.ReadAll(f); string(b) != `{"v":1}` {
+	assertMode(t, path, 0o600)
+	if b, _ := os.ReadFile(path); string(b) != `{"v":1}` {
 		t.Errorf("cache = %q", b)
 	}
-	if err := h.SaveAgentsCache(func(io.Writer) error { return errors.New("x") }); err == nil {
+	if err := h.Save(path, func(io.Writer) error { return errors.New("x") }); err == nil {
 		t.Error("a write error must fail the save")
 	}
 }
