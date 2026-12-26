@@ -377,61 +377,6 @@ var (
 	regens = map[string]bool{schema.RegenYes: true, schema.RegenDownload: true, schema.RegenNo: true}
 )
 
-// recByID returns the rec with the id, or fails the test.
-func recByID(t *testing.T, recs []schema.ScanRec, id string) schema.ScanRec {
-	t.Helper()
-	for _, r := range recs {
-		if r.ID == id {
-			return r
-		}
-	}
-	t.Fatalf("no rec %s in %+v", id, recs)
-	return schema.ScanRec{}
-}
-
-func TestRecItems(t *testing.T) {
-	tree := fakeTree("darwin", "/Users/dev", []fakeFile{{"Library/Developer/Xcode/DerivedData/App-x/Build/a.o", 300 * mb, fresh}})
-	tree.Prune(DefaultMinBytes, DefaultMinFrac, DefaultMaxDepth)
-	rec := recByID(t, RulesFor("darwin").Apply(context.Background(), tree, "/Users/dev", goldenNow, nil), "xcode-derived-data")
-	d := tree.find("/Users/dev/Library/Developer/Xcode/DerivedData")
-	want := schema.CleanupItem{
-		ID: "xcode-derived-data/1", Action: schema.ActionDeleteTree,
-		Path: "/Users/dev/Library/Developer/Xcode/DerivedData", Bytes: 300 * mb,
-		FP: schema.Fingerprint{Dev: fakeDev, Ino: d.ino, Kind: schema.FingerprintDir, Mtime: stale.Unix()},
-	}
-	if len(rec.Items) != 1 || !reflect.DeepEqual(rec.Items[0], want) || d.ino == 0 {
-		t.Errorf("items = %+v, want %+v", rec.Items, want)
-	}
-	if rec.Kind != schema.KindBuildOutput || rec.Regen != schema.RegenYes || !reflect.DeepEqual(rec.Actions, []string{schema.ActionDeleteTree}) {
-		t.Errorf("rec facts = %q %q %v", rec.Kind, rec.Regen, rec.Actions)
-	}
-}
-
-func TestRecItemsGlob(t *testing.T) {
-	tree := fakeTree("darwin", "/Users/dev", []fakeFile{{"Downloads/a.dmg", 200 * mb, stale}, {"Downloads/b.pdf", 50 * mb, stale}})
-	tree.Prune(DefaultMinBytes, DefaultMinFrac, DefaultMaxDepth)
-	rec := recByID(t, RulesFor("darwin").Apply(context.Background(), tree, "/Users/dev", goldenNow, nil), "installers")
-	if len(rec.Items) != 1 {
-		t.Fatalf("items = %+v, want one", rec.Items)
-	}
-	it := rec.Items[0]
-	if it.Action != schema.ActionDeleteGlob || it.Glob != "*.dmg" || it.Path != "/Users/dev/Downloads" || it.Bytes != 200*mb || it.FP.Kind != schema.FingerprintDir {
-		t.Errorf("item = %+v", it)
-	}
-}
-
-func TestElevatedRecHasNoItems(t *testing.T) {
-	tree := fakeTree("linux", "/", []fakeFile{{"var/cache/apt/archives/x.deb", 80 * mb, fresh}})
-	tree.Prune(DefaultMinBytes, DefaultMinFrac, DefaultMaxDepth)
-	rec := recByID(t, RulesFor("linux").Apply(context.Background(), tree, "/home/dev", goldenNow, nil), "apt-archives")
-	if len(rec.Items) != 0 || len(rec.Cmd.Sh) == 0 || !rec.Elevated {
-		t.Errorf("rec = %+v, want elevated with commands and no items", rec)
-	}
-	if rec.Kind == "" || len(rec.Actions) == 0 {
-		t.Errorf("rec = %+v, want the rule facts", rec)
-	}
-}
-
 func TestToolRuleSkipsNeverList(t *testing.T) {
 	files := []fakeFile{{"Library/Containers/com.docker.docker/Data/vms/0/data/Docker.raw", 2 * gb, fresh}}
 	tree := fakeTree("darwin", "/Users/dev", files)

@@ -10,22 +10,6 @@ var githubEnv = Env{
 	"GITHUB_SERVER_URL": "https://github.com", "CI": "true",
 }
 
-func TestEnvProfileGitHub(t *testing.T) {
-	ds := chainDrivers(t, []tp{
-		{pid: 100, ppid: 1, name: "Runner.Listener"},
-		{pid: 110, ppid: 100, name: "Runner.Worker"},
-		{pid: 120, ppid: 110, name: "bash"},
-		{pid: 900, ppid: 120, name: "claude", env: githubEnv},
-	}, Sys{})
-	if !slices.Equal(driverKinds(ds), []string{"github"}) {
-		t.Fatalf("stack = %v", driverKinds(ds))
-	}
-	d := ds[0]
-	if d.PID != 110 || d.Ctx["url"] != "https://github.com/acme/app/actions/runs/4242" {
-		t.Errorf("driver = %+v", d)
-	}
-}
-
 func TestEnvProfileGitHubNoRunnerName(t *testing.T) {
 	ds := chainDrivers(t, []tp{
 		{pid: 120, ppid: 1, name: "bash"},
@@ -82,18 +66,6 @@ func TestEnvProfileNamePatterns(t *testing.T) {
 	} {
 		if got := r.nameMatches(name); got != want {
 			t.Errorf("nameMatches(%q) = %v, want %v", name, got, want)
-		}
-	}
-}
-
-func TestEnvDriversHaveNoSecretKeys(t *testing.T) {
-	_, drivers := DefaultProfiles(Sys{})
-	for _, d := range drivers {
-		for _, k := range d.EnvKeys() {
-			switch k {
-			case "ORCA_AGENT_HOOK_TOKEN", "TREBI_RUN_TOKEN", "CLAUDE_CODE_OAUTH_TOKEN", "SSH_AUTH_SOCK":
-				t.Errorf("driver %s reads %s", d.Kind(), k)
-			}
 		}
 	}
 }

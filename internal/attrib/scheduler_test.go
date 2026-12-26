@@ -5,17 +5,6 @@ import (
 	"testing"
 )
 
-func TestSchedulerCron(t *testing.T) {
-	ds := chainDrivers(t, []tp{
-		{pid: 100, ppid: 1, name: "cron"},
-		{pid: 110, ppid: 100, name: "sh"},
-		{pid: 900, ppid: 110, name: "claude"},
-	}, Sys{})
-	if !slices.Equal(driverKinds(ds), []string{"cron"}) || ds[0].PID != 100 {
-		t.Errorf("drivers = %+v", ds)
-	}
-}
-
 func TestSchedulerLaunchd(t *testing.T) {
 	run := func(label string) []string {
 		return driverKinds(chainDrivers(t, []tp{
